@@ -7,7 +7,11 @@ use thiserror::Error;
 const SCALE: i64 = 10_000;
 const MAX_DECIMALS: usize = 4;
 
-/// A non-negative monetary amount stored as an integer count of 1/10_000 units.
+/// A monetary amount stored as an integer count of 1/10_000 units.
+///
+/// Parsing only accepts non-negative input, but arithmetic may produce a
+/// negative value, for example an available balance after a dispute on a
+/// partly withdrawn deposit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Amount(i64);
@@ -73,7 +77,10 @@ impl TryFrom<String> for Amount {
 
 impl fmt::Display for Amount {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.{:04}", self.0 / SCALE, self.0 % SCALE)
+        let sign = if self.0 < 0 { "-" } else { "" };
+        let units = self.0.unsigned_abs();
+        let scale = SCALE.unsigned_abs();
+        write!(f, "{sign}{}.{:04}", units / scale, units % scale)
     }
 }
 
@@ -129,6 +136,13 @@ mod tests {
         assert_eq!(Amount(15_000).to_string(), "1.5000");
         assert_eq!(Amount(1).to_string(), "0.0001");
         assert_eq!(Amount::ZERO.to_string(), "0.0000");
+    }
+
+    #[test]
+    fn displays_negative_amounts_with_sign() {
+        assert_eq!(Amount(-80_000).to_string(), "-8.0000");
+        assert_eq!(Amount(-5_000).to_string(), "-0.5000");
+        assert_eq!(Amount(-1).to_string(), "-0.0001");
     }
 
     #[test]
