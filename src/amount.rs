@@ -1,14 +1,15 @@
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Deserialize, Deserializer, de};
+use serde::Deserialize;
 use thiserror::Error;
 
 const SCALE: i64 = 10_000;
 const MAX_DECIMALS: usize = 4;
 
 /// A non-negative monetary amount stored as an integer count of 1/10_000 units.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Deserialize)]
+#[serde(try_from = "String")]
 pub struct Amount(i64);
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -62,10 +63,11 @@ impl FromStr for Amount {
     }
 }
 
-impl<'de> Deserialize<'de> for Amount {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = String::deserialize(deserializer)?;
-        raw.parse().map_err(de::Error::custom)
+impl TryFrom<String> for Amount {
+    type Error = ParseAmountError;
+
+    fn try_from(raw: String) -> Result<Self, Self::Error> {
+        raw.parse()
     }
 }
 
