@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, BufReader, BufWriter, IsTerminal};
+use std::io::{self, BufReader, IsTerminal};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -40,7 +40,7 @@ fn run(path: &Path) -> Result<()> {
     let input = BufReader::new(file);
     let (engine, report) = process_stream(input)?;
 
-    write_accounts(BufWriter::new(io::stdout().lock()), engine.accounts())?;
+    write_accounts(io::stdout(), engine.accounts())?;
 
     info!(
         processed = report.processed,
