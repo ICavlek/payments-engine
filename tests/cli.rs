@@ -27,6 +27,24 @@ fn basic_example_matches_expected_output() {
 }
 
 #[test]
+fn dispute_holds_funds_and_rejected_disputes_are_warned_about() {
+    let output = run("dispute.csv");
+    let expected = fs::read_to_string("tests/data/dispute.expected.csv").unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+
+    assert!(output.status.success());
+    assert_eq!(
+        sorted_lines(&String::from_utf8(output.stdout).unwrap()),
+        sorted_lines(&expected)
+    );
+    assert!(stderr.contains("record=5 client=2 tx=2"));
+    assert!(stderr.contains("belongs to another client"));
+    assert!(stderr.contains("record=6 client=1 tx=99"));
+    assert!(stderr.contains("does not exist"));
+    assert!(stderr.contains("processed=4 skipped=2"));
+}
+
+#[test]
 fn bad_rows_are_warned_about_and_valid_rows_still_processed() {
     let output = run("bad_rows.csv");
     let stdout = String::from_utf8(output.stdout).unwrap();

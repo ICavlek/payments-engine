@@ -19,16 +19,16 @@ Work in progress, built in small commits.
 |---|---|
 | Deposit | done |
 | Withdrawal (fails without changing state if funds are insufficient) | done |
-| Dispute | planned |
+| Dispute | done |
 | Resolve | planned |
 | Chargeback (locks the account) | planned |
-| Locked-account rules, duplicate transaction IDs, client mismatch | planned |
+| Locked-account rules, duplicate IDs across deposits and withdrawals | planned |
 | `--workers`, `--batch-size`, `--channel-capacity` (see [Configuration](#configuration-planned)) | planned |
 | Benchmarks, single vs. multi-threaded (see [Benchmarks](#benchmarks-planned)) | planned |
 
-Until disputes, resolves and chargebacks are implemented, those rows are
-reported as warnings (`... is not supported yet`) and skipped. They are never
-dropped silently.
+Until resolves and chargebacks are implemented, those rows are reported as
+warnings (`... is not supported yet`) and skipped. They are never dropped
+silently.
 
 ## Input and output
 
@@ -89,10 +89,21 @@ check for overflow and insufficient funds.
 - A client's account is created the first time it is mentioned.
 - A skipped row never affects any account.
 
-Assumptions for the dispute flow will be added as it is implemented. The
-current plan is: only deposits can be disputed; a dispute must come from the
-client that owns the transaction; a duplicate transaction ID is ignored with a
-warning; a locked account accepts no further transactions.
+Dispute assumptions:
+
+- Only deposits can be disputed. Withdrawals are not remembered, so a dispute
+  that names one is rejected as an unknown transaction.
+- A dispute must come from the client that owns the transaction; otherwise it
+  is rejected and no account is created or changed.
+- A dispute that references an unknown transaction, or one that is already
+  disputed, is rejected with a warning.
+- If part of a deposit was withdrawn before the dispute, the full deposit is
+  still held and `available` becomes negative (the total stays correct). This
+  is how a bank treats it: the client owes the money if the dispute is lost.
+- A deposit that reuses an existing deposit transaction ID is rejected with a
+  warning. Checking IDs across withdrawals as well is planned.
+
+Still planned: a locked account accepts no further transactions.
 
 ## Testing
 

@@ -5,6 +5,8 @@ use serde::Deserialize;
 use crate::account::ClientId;
 use crate::amount::Amount;
 
+pub type TxId = u32;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TransactionKind {
@@ -20,7 +22,7 @@ pub struct Transaction {
     #[serde(rename = "type")]
     pub kind: TransactionKind,
     pub client: ClientId,
-    pub tx: u32,
+    pub tx: TxId,
     pub amount: Option<Amount>,
 }
 

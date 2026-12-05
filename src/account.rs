@@ -56,6 +56,22 @@ impl Account {
         Ok(())
     }
 
+    /// Moves funds from available to held. `available` may become negative if
+    /// the funds were already withdrawn; `total` is unchanged.
+    pub fn hold(&mut self, amount: Amount) -> Result<(), AccountError> {
+        let available = self
+            .available
+            .checked_sub(amount)
+            .ok_or(AccountError::Overflow)?;
+        let held = self
+            .held
+            .checked_add(amount)
+            .ok_or(AccountError::Overflow)?;
+        self.available = available;
+        self.held = held;
+        Ok(())
+    }
+
     pub fn withdraw(&mut self, amount: Amount) -> Result<(), AccountError> {
         if amount > self.available {
             return Err(AccountError::InsufficientFunds);
@@ -121,6 +137,27 @@ mod tests {
             Err(AccountError::InsufficientFunds)
         );
         assert_eq!(account, before);
+    }
+
+    #[test]
+    fn hold_moves_funds_to_held_and_keeps_total() {
+        let mut account = Account::default();
+        account.deposit(amount("5")).unwrap();
+        account.hold(amount("2")).unwrap();
+        assert_eq!(account.available(), amount("3"));
+        assert_eq!(account.held(), amount("2"));
+        assert_eq!(account.total(), Ok(amount("5")));
+    }
+
+    #[test]
+    fn hold_can_make_available_negative() {
+        let mut account = Account::default();
+        account.deposit(amount("10")).unwrap();
+        account.withdraw(amount("8")).unwrap();
+        account.hold(amount("10")).unwrap();
+        assert_eq!(account.available().to_string(), "-8.0000");
+        assert_eq!(account.held(), amount("10"));
+        assert_eq!(account.total(), Ok(amount("2")));
     }
 
     #[test]
