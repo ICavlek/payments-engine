@@ -1,10 +1,9 @@
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 
+use anyhow::{Context, Result};
 use clap::Parser;
-use payments_engine::error::AppError;
 use payments_engine::output::write_accounts;
 use payments_engine::runner::process_stream;
 
@@ -17,20 +16,14 @@ struct Cli {
     input: PathBuf,
 }
 
-fn main() -> ExitCode {
+fn main() -> Result<()> {
     let cli = Cli::parse();
-
-    match run(&cli.input) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("error: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    run(&cli.input)
 }
 
-fn run(path: &Path) -> Result<(), AppError> {
-    let input = BufReader::new(File::open(path)?);
+fn run(path: &Path) -> Result<()> {
+    let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    let input = BufReader::new(file);
     let (engine, report) = process_stream(input, &mut io::stderr().lock())?;
 
     write_accounts(BufWriter::new(io::stdout().lock()), engine.accounts())?;

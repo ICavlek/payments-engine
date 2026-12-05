@@ -66,7 +66,9 @@ fn unreadable_file_fails_with_error() {
     let output = run("does_not_exist.csv");
 
     assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8(output.stderr).unwrap().contains("error"));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("failed to open tests/data/does_not_exist.csv"));
+    assert!(stderr.contains("No such file or directory"));
 }
 
 #[test]
