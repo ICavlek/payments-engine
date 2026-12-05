@@ -72,6 +72,21 @@ impl Account {
         Ok(())
     }
 
+    /// Moves funds from held back to available; `total` is unchanged.
+    pub fn release(&mut self, amount: Amount) -> Result<(), AccountError> {
+        let held = self
+            .held
+            .checked_sub(amount)
+            .ok_or(AccountError::Overflow)?;
+        let available = self
+            .available
+            .checked_add(amount)
+            .ok_or(AccountError::Overflow)?;
+        self.held = held;
+        self.available = available;
+        Ok(())
+    }
+
     pub fn withdraw(&mut self, amount: Amount) -> Result<(), AccountError> {
         if amount > self.available {
             return Err(AccountError::InsufficientFunds);
@@ -158,6 +173,17 @@ mod tests {
         assert_eq!(account.available().to_string(), "-8.0000");
         assert_eq!(account.held(), amount("10"));
         assert_eq!(account.total(), Ok(amount("2")));
+    }
+
+    #[test]
+    fn release_moves_funds_back_to_available() {
+        let mut account = Account::default();
+        account.deposit(amount("5")).unwrap();
+        account.hold(amount("2")).unwrap();
+        account.release(amount("2")).unwrap();
+        assert_eq!(account.available(), amount("5"));
+        assert_eq!(account.held(), Amount::ZERO);
+        assert_eq!(account.total(), Ok(amount("5")));
     }
 
     #[test]

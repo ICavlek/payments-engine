@@ -18,6 +18,8 @@ pub enum EngineError {
     ClientMismatch,
     #[error("transaction is already disputed")]
     AlreadyDisputed,
+    #[error("transaction is not under dispute")]
+    NotDisputed,
     #[error(transparent)]
     Account(#[from] AccountError),
     #[error("{0:?} is not supported yet")]
@@ -60,8 +62,9 @@ impl Engine {
             TransactionKind::Deposit => self.deposit(&transaction),
             TransactionKind::Withdrawal => self.withdraw(&transaction),
             TransactionKind::Dispute => self.dispute(&transaction),
-            kind @ (TransactionKind::Resolve | TransactionKind::Chargeback) => {
-                Err(EngineError::Unsupported(kind))
+            TransactionKind::Resolve => self.resolve(&transaction),
+            TransactionKind::Chargeback => {
+                Err(EngineError::Unsupported(TransactionKind::Chargeback))
             }
         }
     }
@@ -90,13 +93,7 @@ impl Engine {
     }
 
     fn dispute(&mut self, transaction: &Transaction) -> Result<(), EngineError> {
-        let record = self
-            .deposits
-            .get_mut(&transaction.tx)
-            .ok_or(EngineError::UnknownTransaction)?;
-        if record.client != transaction.client {
-            return Err(EngineError::ClientMismatch);
-        }
+        let record = find_deposit(&mut self.deposits, transaction)?;
         if record.state != DepositState::Normal {
             return Err(EngineError::AlreadyDisputed);
         }
@@ -109,9 +106,38 @@ impl Engine {
         Ok(())
     }
 
+    fn resolve(&mut self, transaction: &Transaction) -> Result<(), EngineError> {
+        let record = find_deposit(&mut self.deposits, transaction)?;
+        if record.state != DepositState::Disputed {
+            return Err(EngineError::NotDisputed);
+        }
+
+        self.accounts
+            .entry(record.client)
+            .or_default()
+            .release(record.amount)?;
+        record.state = DepositState::Normal;
+        Ok(())
+    }
+
     fn account_mut(&mut self, client: ClientId) -> &mut Account {
         self.accounts.entry(client).or_default()
     }
+}
+
+/// Finds the deposit a dispute-style transaction refers to, checking that it
+/// exists and belongs to the client named in the transaction.
+fn find_deposit<'a>(
+    deposits: &'a mut HashMap<TxId, DepositRecord>,
+    transaction: &Transaction,
+) -> Result<&'a mut DepositRecord, EngineError> {
+    let record = deposits
+        .get_mut(&transaction.tx)
+        .ok_or(EngineError::UnknownTransaction)?;
+    if record.client != transaction.client {
+        return Err(EngineError::ClientMismatch);
+    }
+    Ok(record)
 }
 
 #[cfg(test)]
@@ -215,14 +241,12 @@ mod tests {
     }
 
     #[test]
-    fn reports_resolve_and_chargeback_as_unsupported() {
+    fn reports_chargeback_as_unsupported() {
         let mut engine = Engine::new();
-        for kind in [TransactionKind::Resolve, TransactionKind::Chargeback] {
-            assert_eq!(
-                engine.process(tx(kind, 1, 1, None)),
-                Err(EngineError::Unsupported(kind))
-            );
-        }
+        assert_eq!(
+            engine.process(tx(TransactionKind::Chargeback, 1, 1, None)),
+            Err(EngineError::Unsupported(TransactionKind::Chargeback))
+        );
     }
 
     #[test]
@@ -311,5 +335,105 @@ mod tests {
 
         assert_eq!(result, Err(EngineError::DuplicateTransaction));
         assert_eq!(balance(&engine, 1), (amount("10"), amount("10")));
+    }
+
+    fn disputed_engine() -> Engine {
+        let mut engine = engine_with_deposit(1, 1, "10");
+        engine
+            .process(tx(TransactionKind::Dispute, 1, 1, None))
+            .unwrap();
+        engine
+    }
+
+    #[test]
+    fn resolve_releases_held_funds_back_to_available() {
+        let mut engine = disputed_engine();
+
+        engine
+            .process(tx(TransactionKind::Resolve, 1, 1, None))
+            .unwrap();
+
+        let account = account(&engine, 1);
+        assert_eq!(account.available(), amount("10"));
+        assert_eq!(account.held(), Amount::ZERO);
+        assert_eq!(account.total(), Ok(amount("10")));
+    }
+
+    #[test]
+    fn resolve_of_unknown_transaction_is_rejected() {
+        let mut engine = disputed_engine();
+
+        let result = engine.process(tx(TransactionKind::Resolve, 1, 99, None));
+
+        assert_eq!(result, Err(EngineError::UnknownTransaction));
+        assert_eq!(account(&engine, 1).held(), amount("10"));
+    }
+
+    #[test]
+    fn resolve_from_another_client_is_rejected_and_creates_no_account() {
+        let mut engine = disputed_engine();
+
+        let result = engine.process(tx(TransactionKind::Resolve, 2, 1, None));
+
+        assert_eq!(result, Err(EngineError::ClientMismatch));
+        assert_eq!(account(&engine, 1).held(), amount("10"));
+        assert_eq!(engine.accounts().count(), 1);
+    }
+
+    #[test]
+    fn resolve_without_dispute_is_rejected() {
+        let mut engine = engine_with_deposit(1, 1, "10");
+
+        let result = engine.process(tx(TransactionKind::Resolve, 1, 1, None));
+
+        assert_eq!(result, Err(EngineError::NotDisputed));
+        assert_eq!(balance(&engine, 1), (amount("10"), amount("10")));
+    }
+
+    #[test]
+    fn second_resolve_is_rejected() {
+        let mut engine = disputed_engine();
+        engine
+            .process(tx(TransactionKind::Resolve, 1, 1, None))
+            .unwrap();
+
+        let result = engine.process(tx(TransactionKind::Resolve, 1, 1, None));
+
+        assert_eq!(result, Err(EngineError::NotDisputed));
+        assert_eq!(account(&engine, 1).available(), amount("10"));
+    }
+
+    #[test]
+    fn deposit_can_be_disputed_again_after_a_resolve() {
+        let mut engine = disputed_engine();
+        engine
+            .process(tx(TransactionKind::Resolve, 1, 1, None))
+            .unwrap();
+
+        engine
+            .process(tx(TransactionKind::Dispute, 1, 1, None))
+            .unwrap();
+
+        let account = account(&engine, 1);
+        assert_eq!(account.available(), Amount::ZERO);
+        assert_eq!(account.held(), amount("10"));
+    }
+
+    #[test]
+    fn resolve_after_partial_withdrawal_restores_the_real_balance() {
+        let mut engine = engine_with_deposit(1, 1, "10");
+        engine
+            .process(tx(TransactionKind::Withdrawal, 1, 2, Some("8")))
+            .unwrap();
+        engine
+            .process(tx(TransactionKind::Dispute, 1, 1, None))
+            .unwrap();
+        assert_eq!(account(&engine, 1).available().to_string(), "-8.0000");
+
+        engine
+            .process(tx(TransactionKind::Resolve, 1, 1, None))
+            .unwrap();
+
+        assert_eq!(balance(&engine, 1), (amount("2"), amount("2")));
     }
 }
