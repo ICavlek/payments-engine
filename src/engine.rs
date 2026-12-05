@@ -1,37 +1,18 @@
 use std::collections::HashMap;
-use std::fmt;
+
+use thiserror::Error;
 
 use crate::account::{Account, AccountError, ClientId};
 use crate::transaction::{Transaction, TransactionKind};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum EngineError {
+    #[error("transaction has no amount")]
     MissingAmount,
-    InsufficientFunds,
-    Overflow,
+    #[error(transparent)]
+    Account(#[from] AccountError),
+    #[error("{0:?} is not supported yet")]
     Unsupported(TransactionKind),
-}
-
-impl fmt::Display for EngineError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::MissingAmount => f.write_str("transaction has no amount"),
-            Self::InsufficientFunds => f.write_str("insufficient available funds"),
-            Self::Overflow => f.write_str("balance overflow"),
-            Self::Unsupported(kind) => write!(f, "{kind:?} is not supported yet"),
-        }
-    }
-}
-
-impl std::error::Error for EngineError {}
-
-impl From<AccountError> for EngineError {
-    fn from(error: AccountError) -> Self {
-        match error {
-            AccountError::InsufficientFunds => Self::InsufficientFunds,
-            AccountError::Overflow => Self::Overflow,
-        }
-    }
 }
 
 #[derive(Debug, Default)]
@@ -110,7 +91,10 @@ mod tests {
         ];
         let results: Vec<_> = rows.into_iter().map(|row| engine.process(row)).collect();
 
-        assert_eq!(results[4], Err(EngineError::InsufficientFunds));
+        assert_eq!(
+            results[4],
+            Err(EngineError::Account(AccountError::InsufficientFunds))
+        );
         assert!(results[..4].iter().all(Result::is_ok));
         assert_eq!(balance(&engine, 1), (amount("1.5"), amount("1.5")));
         assert_eq!(balance(&engine, 2), (amount("2.0"), amount("2.0")));
@@ -136,7 +120,10 @@ mod tests {
             .unwrap();
         let result = engine.process(tx(TransactionKind::Withdrawal, 1, 2, Some("1.0001")));
 
-        assert_eq!(result, Err(EngineError::InsufficientFunds));
+        assert_eq!(
+            result,
+            Err(EngineError::Account(AccountError::InsufficientFunds))
+        );
         assert_eq!(balance(&engine, 1), (amount("1"), amount("1")));
     }
 

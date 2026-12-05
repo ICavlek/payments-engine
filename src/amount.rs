@@ -2,6 +2,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, de};
+use thiserror::Error;
 
 const SCALE: i64 = 10_000;
 const MAX_DECIMALS: usize = 4;
@@ -10,27 +11,17 @@ const MAX_DECIMALS: usize = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct Amount(i64);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ParseAmountError {
+    #[error("amount is empty")]
     Empty,
+    #[error("amount contains invalid characters")]
     InvalidDigits,
+    #[error("amount has more than 4 decimal places")]
     TooManyDecimals,
+    #[error("amount is too large")]
     Overflow,
 }
-
-impl fmt::Display for ParseAmountError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let msg = match self {
-            Self::Empty => "amount is empty",
-            Self::InvalidDigits => "amount contains invalid characters",
-            Self::TooManyDecimals => "amount has more than 4 decimal places",
-            Self::Overflow => "amount is too large",
-        };
-        f.write_str(msg)
-    }
-}
-
-impl std::error::Error for ParseAmountError {}
 
 impl Amount {
     pub const ZERO: Amount = Amount(0);

@@ -1,26 +1,16 @@
-use std::fmt;
+use thiserror::Error;
 
 use crate::amount::Amount;
 
 pub type ClientId = u16;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum AccountError {
+    #[error("insufficient available funds")]
     InsufficientFunds,
+    #[error("balance overflow")]
     Overflow,
 }
-
-impl fmt::Display for AccountError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let msg = match self {
-            Self::InsufficientFunds => "insufficient available funds",
-            Self::Overflow => "balance overflow",
-        };
-        f.write_str(msg)
-    }
-}
-
-impl std::error::Error for AccountError {}
 
 /// A client's single asset account. `total` is always `available + held`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
