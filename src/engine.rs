@@ -20,16 +20,17 @@ pub enum EngineError {
     AlreadyDisputed,
     #[error("transaction is not under dispute")]
     NotDisputed,
+    #[error("transaction was already charged back")]
+    AlreadyChargedBack,
     #[error(transparent)]
     Account(#[from] AccountError),
-    #[error("{0:?} is not supported yet")]
-    Unsupported(TransactionKind),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DepositState {
     Normal,
     Disputed,
+    ChargedBack,
 }
 
 /// What the engine remembers about a deposit so it can be disputed later.
@@ -63,9 +64,7 @@ impl Engine {
             TransactionKind::Withdrawal => self.withdraw(&transaction),
             TransactionKind::Dispute => self.dispute(&transaction),
             TransactionKind::Resolve => self.resolve(&transaction),
-            TransactionKind::Chargeback => {
-                Err(EngineError::Unsupported(TransactionKind::Chargeback))
-            }
+            TransactionKind::Chargeback => self.chargeback(&transaction),
         }
     }
 
@@ -94,8 +93,10 @@ impl Engine {
 
     fn dispute(&mut self, transaction: &Transaction) -> Result<(), EngineError> {
         let record = find_deposit(&mut self.deposits, transaction)?;
-        if record.state != DepositState::Normal {
-            return Err(EngineError::AlreadyDisputed);
+        match record.state {
+            DepositState::Normal => {}
+            DepositState::Disputed => return Err(EngineError::AlreadyDisputed),
+            DepositState::ChargedBack => return Err(EngineError::AlreadyChargedBack),
         }
 
         self.accounts
@@ -117,6 +118,20 @@ impl Engine {
             .or_default()
             .release(record.amount)?;
         record.state = DepositState::Normal;
+        Ok(())
+    }
+
+    fn chargeback(&mut self, transaction: &Transaction) -> Result<(), EngineError> {
+        let record = find_deposit(&mut self.deposits, transaction)?;
+        if record.state != DepositState::Disputed {
+            return Err(EngineError::NotDisputed);
+        }
+
+        self.accounts
+            .entry(record.client)
+            .or_default()
+            .chargeback(record.amount)?;
+        record.state = DepositState::ChargedBack;
         Ok(())
     }
 
@@ -237,15 +252,6 @@ mod tests {
         assert_eq!(
             engine.process(tx(TransactionKind::Withdrawal, 1, 2, None)),
             Err(EngineError::MissingAmount)
-        );
-    }
-
-    #[test]
-    fn reports_chargeback_as_unsupported() {
-        let mut engine = Engine::new();
-        assert_eq!(
-            engine.process(tx(TransactionKind::Chargeback, 1, 1, None)),
-            Err(EngineError::Unsupported(TransactionKind::Chargeback))
         );
     }
 
@@ -435,5 +441,124 @@ mod tests {
             .unwrap();
 
         assert_eq!(balance(&engine, 1), (amount("2"), amount("2")));
+    }
+
+    #[test]
+    fn chargeback_removes_the_deposit_and_locks_the_account() {
+        let mut engine = disputed_engine();
+
+        engine
+            .process(tx(TransactionKind::Chargeback, 1, 1, None))
+            .unwrap();
+
+        let account = account(&engine, 1);
+        assert_eq!(account.available(), Amount::ZERO);
+        assert_eq!(account.held(), Amount::ZERO);
+        assert_eq!(account.total(), Ok(Amount::ZERO));
+        assert!(account.is_locked());
+    }
+
+    #[test]
+    fn chargeback_only_affects_the_disputed_deposit() {
+        let mut engine = engine_with_deposit(1, 1, "10");
+        engine
+            .process(tx(TransactionKind::Deposit, 1, 2, Some("5")))
+            .unwrap();
+        engine
+            .process(tx(TransactionKind::Dispute, 1, 1, None))
+            .unwrap();
+
+        engine
+            .process(tx(TransactionKind::Chargeback, 1, 1, None))
+            .unwrap();
+
+        assert_eq!(balance(&engine, 1), (amount("5"), amount("5")));
+    }
+
+    #[test]
+    fn chargeback_after_partial_withdrawal_leaves_a_negative_balance() {
+        let mut engine = engine_with_deposit(1, 1, "10");
+        engine
+            .process(tx(TransactionKind::Withdrawal, 1, 2, Some("8")))
+            .unwrap();
+        engine
+            .process(tx(TransactionKind::Dispute, 1, 1, None))
+            .unwrap();
+
+        engine
+            .process(tx(TransactionKind::Chargeback, 1, 1, None))
+            .unwrap();
+
+        let account = account(&engine, 1);
+        assert_eq!(account.available().to_string(), "-8.0000");
+        assert_eq!(account.total().unwrap().to_string(), "-8.0000");
+        assert!(account.is_locked());
+    }
+
+    #[test]
+    fn chargeback_of_unknown_transaction_is_rejected_and_locks_nothing() {
+        let mut engine = disputed_engine();
+
+        let result = engine.process(tx(TransactionKind::Chargeback, 1, 99, None));
+
+        assert_eq!(result, Err(EngineError::UnknownTransaction));
+        assert!(!account(&engine, 1).is_locked());
+    }
+
+    #[test]
+    fn chargeback_from_another_client_is_rejected_and_locks_nothing() {
+        let mut engine = disputed_engine();
+
+        let result = engine.process(tx(TransactionKind::Chargeback, 2, 1, None));
+
+        assert_eq!(result, Err(EngineError::ClientMismatch));
+        assert!(!account(&engine, 1).is_locked());
+        assert_eq!(engine.accounts().count(), 1);
+    }
+
+    #[test]
+    fn chargeback_without_dispute_is_rejected_and_locks_nothing() {
+        let mut engine = engine_with_deposit(1, 1, "10");
+
+        let result = engine.process(tx(TransactionKind::Chargeback, 1, 1, None));
+
+        assert_eq!(result, Err(EngineError::NotDisputed));
+        assert!(!account(&engine, 1).is_locked());
+    }
+
+    #[test]
+    fn chargeback_after_resolve_is_rejected() {
+        let mut engine = disputed_engine();
+        engine
+            .process(tx(TransactionKind::Resolve, 1, 1, None))
+            .unwrap();
+
+        let result = engine.process(tx(TransactionKind::Chargeback, 1, 1, None));
+
+        assert_eq!(result, Err(EngineError::NotDisputed));
+        assert!(!account(&engine, 1).is_locked());
+    }
+
+    #[test]
+    fn a_charged_back_deposit_is_final() {
+        let mut engine = disputed_engine();
+        engine
+            .process(tx(TransactionKind::Chargeback, 1, 1, None))
+            .unwrap();
+        let before = account(&engine, 1);
+
+        assert_eq!(
+            engine.process(tx(TransactionKind::Chargeback, 1, 1, None)),
+            Err(EngineError::NotDisputed)
+        );
+        assert_eq!(
+            engine.process(tx(TransactionKind::Resolve, 1, 1, None)),
+            Err(EngineError::NotDisputed)
+        );
+        assert_eq!(
+            engine.process(tx(TransactionKind::Dispute, 1, 1, None)),
+            Err(EngineError::AlreadyChargedBack)
+        );
+        assert_eq!(account(&engine, 1), before);
     }
 }

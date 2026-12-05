@@ -21,13 +21,13 @@ Work in progress, built in small commits.
 | Withdrawal (fails without changing state if funds are insufficient) | done |
 | Dispute | done |
 | Resolve | done |
-| Chargeback (locks the account) | planned |
+| Chargeback (locks the account) | done |
 | Locked-account rules, duplicate IDs across deposits and withdrawals | planned |
 | `--workers`, `--batch-size`, `--channel-capacity` (see [Configuration](#configuration-planned)) | planned |
 | Benchmarks, single vs. multi-threaded (see [Benchmarks](#benchmarks-planned)) | planned |
 
-Until chargebacks are implemented, those rows are reported as warnings
-(`... is not supported yet`) and skipped. They are never dropped silently.
+Rows that cannot be applied are reported as warnings and skipped. They are
+never dropped silently.
 
 ## Input and output
 
@@ -102,6 +102,11 @@ Dispute assumptions:
 - A resolve releases the held funds and returns the deposit to its normal
   state. A resolve on a transaction that is unknown, belongs to another
   client or is not under dispute is rejected with a warning.
+- A chargeback removes the held funds, so `held` and `total` both drop by the
+  disputed amount, and locks the account. It only applies to a deposit that is
+  currently under dispute; otherwise it is rejected with a warning and the
+  account is not locked. A charged-back deposit is final: it cannot be
+  disputed, resolved or charged back again.
 - Because a resolved deposit is back in its normal state, it can be disputed
   again. The spec does not say a resolve is final, so this is allowed.
 - A deposit that reuses an existing deposit transaction ID is rejected with a

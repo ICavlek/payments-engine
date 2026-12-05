@@ -87,6 +87,17 @@ impl Account {
         Ok(())
     }
 
+    /// Removes held funds for good and locks the account. `total` falls by the
+    /// same amount.
+    pub fn chargeback(&mut self, amount: Amount) -> Result<(), AccountError> {
+        self.held = self
+            .held
+            .checked_sub(amount)
+            .ok_or(AccountError::Overflow)?;
+        self.locked = true;
+        Ok(())
+    }
+
     pub fn withdraw(&mut self, amount: Amount) -> Result<(), AccountError> {
         if amount > self.available {
             return Err(AccountError::InsufficientFunds);
@@ -184,6 +195,18 @@ mod tests {
         assert_eq!(account.available(), amount("5"));
         assert_eq!(account.held(), Amount::ZERO);
         assert_eq!(account.total(), Ok(amount("5")));
+    }
+
+    #[test]
+    fn chargeback_removes_held_funds_and_locks_the_account() {
+        let mut account = Account::default();
+        account.deposit(amount("5")).unwrap();
+        account.hold(amount("2")).unwrap();
+        account.chargeback(amount("2")).unwrap();
+        assert_eq!(account.available(), amount("3"));
+        assert_eq!(account.held(), Amount::ZERO);
+        assert_eq!(account.total(), Ok(amount("3")));
+        assert!(account.is_locked());
     }
 
     #[test]

@@ -64,6 +64,25 @@ fn resolve_releases_funds_and_invalid_resolves_are_warned_about() {
 }
 
 #[test]
+fn chargeback_removes_funds_locks_the_account_and_invalid_ones_are_warned_about() {
+    let output = run("chargeback.csv");
+    let expected = fs::read_to_string("tests/data/chargeback.expected.csv").unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+
+    assert!(output.status.success());
+    assert_eq!(
+        sorted_lines(&String::from_utf8(output.stdout).unwrap()),
+        sorted_lines(&expected)
+    );
+    assert!(stderr.contains("record=7 client=1 tx=1"));
+    assert!(stderr.contains("not under dispute"));
+    assert!(stderr.contains("record=8 client=2 tx=1"));
+    assert!(stderr.contains("belongs to another client"));
+    assert!(stderr.contains("record=9 client=1 tx=99"));
+    assert!(stderr.contains("processed=6 skipped=3"));
+}
+
+#[test]
 fn bad_rows_are_warned_about_and_valid_rows_still_processed() {
     let output = run("bad_rows.csv");
     let stdout = String::from_utf8(output.stdout).unwrap();
