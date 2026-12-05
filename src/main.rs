@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io::{self, BufReader, BufWriter};
 use std::process::ExitCode;
 
+use payments_engine::error::AppError;
 use payments_engine::output::write_accounts;
 use payments_engine::runner::process_stream;
 
@@ -22,7 +23,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(path: &str) -> io::Result<()> {
+fn run(path: &str) -> Result<(), AppError> {
     let input = BufReader::new(File::open(path)?);
     let (engine, report) = process_stream(input, &mut io::stderr().lock())?;
 

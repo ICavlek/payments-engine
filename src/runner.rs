@@ -1,6 +1,7 @@
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 
 use crate::engine::Engine;
+use crate::error::AppError;
 use crate::transaction::read_transactions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -15,7 +16,7 @@ pub struct Report {
 pub fn process_stream<R: Read, W: Write>(
     input: R,
     warnings: &mut W,
-) -> io::Result<(Engine, Report)> {
+) -> Result<(Engine, Report), AppError> {
     let mut engine = Engine::new();
     let mut report = Report::default();
 

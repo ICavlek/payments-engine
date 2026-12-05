@@ -21,6 +21,15 @@ pub struct Account {
 }
 
 impl Account {
+    #[cfg(test)]
+    pub(crate) fn with_balances(available: Amount, held: Amount) -> Self {
+        Self {
+            available,
+            held,
+            locked: false,
+        }
+    }
+
     pub fn available(&self) -> Amount {
         self.available
     }

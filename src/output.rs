@@ -1,19 +1,20 @@
-use std::io::{self, Write};
+use std::io::Write;
 
 use crate::account::{Account, ClientId};
+use crate::error::AppError;
 
 /// Writes the final account state as CSV, sorted by client for stable output.
 pub fn write_accounts<'a, W: Write>(
     writer: W,
     accounts: impl Iterator<Item = (ClientId, &'a Account)>,
-) -> io::Result<()> {
+) -> Result<(), AppError> {
     let mut accounts: Vec<_> = accounts.collect();
     accounts.sort_by_key(|&(client, _)| client);
 
     let mut csv = csv::Writer::from_writer(writer);
     csv.write_record(["client", "available", "held", "total", "locked"])?;
     for (client, account) in accounts {
-        let total = account.total().map_err(io::Error::other)?;
+        let total = account.total()?;
         csv.write_record([
             client.to_string(),
             account.available().to_string(),
@@ -22,12 +23,15 @@ pub fn write_accounts<'a, W: Write>(
             account.is_locked().to_string(),
         ])?;
     }
-    csv.flush()
+    csv.flush()?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::account::AccountError;
+    use crate::amount::Amount;
     use crate::engine::Engine;
     use crate::transaction::{Transaction, TransactionKind};
 
@@ -66,5 +70,18 @@ mod tests {
              1,1.5000,0.0000,1.5000,false\n\
              2,2.0000,0.0000,2.0000,false\n"
         );
+    }
+
+    #[test]
+    fn reports_total_overflow_as_account_error() {
+        let max: Amount = "922337203685477".parse().unwrap();
+        let account = Account::with_balances(max, max);
+
+        let result = write_accounts(Vec::new(), std::iter::once((1, &account)));
+
+        assert!(matches!(
+            result,
+            Err(AppError::Account(AccountError::Overflow))
+        ));
     }
 }
