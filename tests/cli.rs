@@ -53,7 +53,12 @@ fn missing_argument_prints_usage_and_fails() {
         .unwrap();
 
     assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8(output.stderr).unwrap().contains("usage"));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .to_lowercase()
+            .contains("usage")
+    );
 }
 
 #[test]
@@ -62,4 +67,29 @@ fn unreadable_file_fails_with_error() {
 
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8(output.stderr).unwrap().contains("error"));
+}
+
+#[test]
+fn help_lists_the_input_argument_and_succeeds() {
+    let output = Command::new(env!("CARGO_BIN_EXE_payments-engine"))
+        .arg("--help")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("<INPUT>")
+    );
+}
+
+#[test]
+fn extra_argument_fails_with_usage_error() {
+    let output = Command::new(env!("CARGO_BIN_EXE_payments-engine"))
+        .args(["tests/data/basic.csv", "extra.csv"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
 }
