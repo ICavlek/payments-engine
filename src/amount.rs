@@ -48,31 +48,17 @@ impl FromStr for Amount {
         if fraction.len() > MAX_DECIMALS {
             return Err(ParseAmountError::TooManyDecimals);
         }
-        let all_digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
-        if !all_digits(whole) || !all_digits(fraction) || (whole.is_empty() && fraction.is_empty())
-        {
+
+        let units = format!("{whole}{fraction:0<width$}", width = MAX_DECIMALS);
+        let has_digits = !(whole.is_empty() && fraction.is_empty());
+        if !has_digits || !units.bytes().all(|b| b.is_ascii_digit()) {
             return Err(ParseAmountError::InvalidDigits);
         }
 
-        let whole: i64 = if whole.is_empty() {
-            0
-        } else {
-            whole.parse().map_err(|_| ParseAmountError::Overflow)?
-        };
-        let fraction: i64 = if fraction.is_empty() {
-            0
-        } else {
-            let padded = format!("{fraction:0<width$}", width = MAX_DECIMALS);
-            padded
-                .parse()
-                .map_err(|_| ParseAmountError::InvalidDigits)?
-        };
-
-        whole
-            .checked_mul(SCALE)
-            .and_then(|w| w.checked_add(fraction))
+        units
+            .parse()
             .map(Amount)
-            .ok_or(ParseAmountError::Overflow)
+            .map_err(|_| ParseAmountError::Overflow)
     }
 }
 
