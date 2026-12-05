@@ -1,6 +1,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use serde::{Deserialize, Deserializer, de};
+
 const SCALE: i64 = 10_000;
 const MAX_DECIMALS: usize = 4;
 
@@ -80,6 +82,13 @@ impl FromStr for Amount {
             .and_then(|w| w.checked_add(fraction))
             .map(Amount)
             .ok_or(ParseAmountError::Overflow)
+    }
+}
+
+impl<'de> Deserialize<'de> for Amount {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        raw.parse().map_err(de::Error::custom)
     }
 }
 
