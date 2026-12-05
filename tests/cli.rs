@@ -39,11 +39,11 @@ fn bad_rows_are_warned_about_and_valid_rows_still_processed() {
     );
     for record in 2..=5 {
         assert!(
-            stderr.contains(&format!("record {record} skipped")),
+            stderr.contains(&format!("record={record}")),
             "missing warning for record {record}: {stderr}"
         );
     }
-    assert!(stderr.contains("processed 2 rows, skipped 4"));
+    assert!(stderr.contains("processed=2 skipped=4"));
 }
 
 #[test]

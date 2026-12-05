@@ -1,4 +1,6 @@
-use std::io::{Read, Write};
+use std::io::Read;
+
+use tracing::warn;
 
 use crate::engine::Engine;
 use crate::error::AppError;
@@ -11,28 +13,28 @@ pub struct Report {
 }
 
 /// Streams CSV rows through a fresh engine. Every row that cannot be parsed
-/// or is rejected by the engine is reported on `warnings` and counted, never
+/// or is rejected by the engine is logged as a warning and counted, never
 /// dropped silently.
-pub fn process_stream<R: Read, W: Write>(
-    input: R,
-    warnings: &mut W,
-) -> Result<(Engine, Report), AppError> {
+pub fn process_stream<R: Read>(input: R) -> Result<(Engine, Report), AppError> {
     let mut engine = Engine::new();
     let mut report = Report::default();
 
     for (index, row) in read_transactions(input).enumerate() {
         let record = index + 1;
-        let outcome = match row {
-            Ok(transaction) => engine
-                .process(transaction)
-                .map_err(|error| error.to_string()),
-            Err(error) => Err(error.to_string()),
-        };
-        match outcome {
-            Ok(()) => report.processed += 1,
-            Err(message) => {
+        match row {
+            Ok(transaction) => {
+                let (client, tx) = (transaction.client, transaction.tx);
+                match engine.process(transaction) {
+                    Ok(()) => report.processed += 1,
+                    Err(error) => {
+                        report.skipped += 1;
+                        warn!(record, client, tx, %error, "transaction rejected");
+                    }
+                }
+            }
+            Err(error) => {
                 report.skipped += 1;
-                writeln!(warnings, "warning: record {record} skipped: {message}")?;
+                warn!(record, %error, "row could not be parsed");
             }
         }
     }
@@ -41,17 +43,51 @@ pub fn process_stream<R: Read, W: Write>(
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    use tracing_subscriber::fmt::MakeWriter;
+
     use super::*;
 
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(buf)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for Captured {
+        type Writer = Captured;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
     fn run(input: &str) -> (Engine, Report, String) {
-        let mut warnings = Vec::new();
-        let (engine, report) = process_stream(input.as_bytes(), &mut warnings).unwrap();
-        (engine, report, String::from_utf8(warnings).unwrap())
+        let captured = Captured::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(captured.clone())
+            .with_ansi(false)
+            .without_time()
+            .finish();
+        let (engine, report) = tracing::subscriber::with_default(subscriber, || {
+            process_stream(input.as_bytes()).unwrap()
+        });
+        let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        (engine, report, logs)
     }
 
     #[test]
     fn counts_processed_rows_without_warnings() {
-        let (engine, report, warnings) =
+        let (engine, report, logs) =
             run("type,client,tx,amount\ndeposit,1,1,1.0\ndeposit,2,2,2.0\n");
 
         assert_eq!(
@@ -62,12 +98,12 @@ mod tests {
             }
         );
         assert_eq!(engine.accounts().count(), 2);
-        assert!(warnings.is_empty());
+        assert!(logs.is_empty());
     }
 
     #[test]
     fn warns_about_unparsable_and_rejected_rows_and_continues() {
-        let (engine, report, warnings) = run("type,client,tx,amount\n\
+        let (engine, report, logs) = run("type,client,tx,amount\n\
              bogus,1,1,1.0\n\
              withdrawal,1,2,5.0\n\
              deposit,1,3,1.0\n");
@@ -80,8 +116,10 @@ mod tests {
             }
         );
         assert_eq!(engine.accounts().count(), 1);
-        assert!(warnings.contains("record 1 skipped"));
-        assert!(warnings.contains("record 2 skipped: insufficient available funds"));
-        assert!(!warnings.contains("record 3"));
+        assert!(logs.contains("WARN"));
+        assert!(logs.contains("row could not be parsed record=1"));
+        assert!(logs.contains("transaction rejected record=2 client=1 tx=2"));
+        assert!(logs.contains("insufficient available funds"));
+        assert!(!logs.contains("record=3"));
     }
 }
