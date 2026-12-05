@@ -23,7 +23,8 @@ Work in progress, built in small commits.
 | Resolve | planned |
 | Chargeback (locks the account) | planned |
 | Locked-account rules, duplicate transaction IDs, client mismatch | planned |
-| `--workers` flag and benchmarks (single vs. multi-threaded) | planned |
+| `--workers`, `--batch-size`, `--channel-capacity` (see [Configuration](#configuration-planned)) | planned |
+| Benchmarks, single vs. multi-threaded (see [Benchmarks](#benchmarks-planned)) | planned |
 
 Until disputes, resolves and chargebacks are implemented, those rows are
 reported as warnings (`... is not supported yet`) and skipped. They are never
@@ -120,6 +121,53 @@ cargo fmt --check
 - **Output size.** At most 65,536 rows (about 5 MB in the worst case), written
   once at the end.
 - **No persistence.** State lives in memory for the length of one run.
+
+## Configuration (planned)
+
+Everything below is **planned**; today the program takes only the input path.
+The tunable knobs control how much work is in flight, so they can be adjusted
+to the machine. Every flag has a default, so
+`cargo run -- transactions.csv > accounts.csv` always works without options.
+
+| Flag | Default (proposed) | What it controls |
+|---|---|---|
+| `--workers N` | `1` | Number of engines. `1` runs the plain sequential path (the only one available until phase 2). Higher values shard clients across N workers. |
+| `--batch-size N` | `4096` | Rows per batch sent to a worker. Larger batches reduce channel overhead but increase latency and memory. |
+| `--channel-capacity N` | `4` | Batches buffered per worker. When a channel is full the reader blocks, which gives backpressure. |
+
+Zero or absurd values are rejected at startup with a clear error.
+
+In-flight memory is bounded and can be calculated up front:
+
+```
+workers x channel_capacity x batch_size x size_of::<Transaction>()
+```
+
+With the defaults and 8 workers that is about 3 MB (a `Transaction` is roughly
+24 bytes; to be measured).
+
+**What is not configurable.** The deposit map used to resolve disputes grows
+with the number of distinct deposits, not with a setting. It cannot be capped
+without breaking correctness: if old deposits were evicted, a later dispute on
+one of them would be ignored. Reaching a limit would have to fail loudly, never
+evict silently. The real options are spilling it to an external store keyed by
+transaction ID, or sharding across machines (see below).
+
+## Benchmarks (planned)
+
+A deterministic generator will produce inputs of a chosen size (for example
+one million rows) and a Criterion harness will measure rows per second for each
+worker count. Every benchmark first checks that its output equals the
+sequential output, so a faster but wrong version is never reported.
+
+Two scenarios will be measured and reported as they come out:
+
+- **Pure in-memory.** Processing a row costs nanoseconds, so parsing and I/O
+  dominate. Sharding may show little or no gain here, and can be slower on
+  small inputs because of routing and channel overhead.
+- **Simulated execution cost.** A configurable per-transaction delay standing
+  in for a database or RPC call. This is where extra workers should scale
+  close to linearly.
 
 ## Scaling: where this goes next
 
