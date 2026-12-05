@@ -2,6 +2,8 @@ use std::fmt;
 
 use crate::amount::Amount;
 
+pub type ClientId = u16;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountError {
     InsufficientFunds,

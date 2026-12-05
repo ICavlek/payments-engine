@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use crate::account::{Account, AccountError};
+use crate::account::{Account, AccountError, ClientId};
 use crate::transaction::{Transaction, TransactionKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +36,7 @@ impl From<AccountError> for EngineError {
 
 #[derive(Debug, Default)]
 pub struct Engine {
-    accounts: HashMap<u16, Account>,
+    accounts: HashMap<ClientId, Account>,
 }
 
 impl Engine {
@@ -44,7 +44,7 @@ impl Engine {
         Self::default()
     }
 
-    pub fn accounts(&self) -> impl Iterator<Item = (u16, &Account)> {
+    pub fn accounts(&self) -> impl Iterator<Item = (ClientId, &Account)> {
         self.accounts
             .iter()
             .map(|(&client, account)| (client, account))
@@ -67,7 +67,7 @@ impl Engine {
         Ok(())
     }
 
-    fn account_mut(&mut self, client: u16) -> &mut Account {
+    fn account_mut(&mut self, client: ClientId) -> &mut Account {
         self.accounts.entry(client).or_default()
     }
 }
@@ -81,7 +81,7 @@ mod tests {
         s.parse().unwrap()
     }
 
-    fn tx(kind: TransactionKind, client: u16, tx: u32, value: Option<&str>) -> Transaction {
+    fn tx(kind: TransactionKind, client: ClientId, tx: u32, value: Option<&str>) -> Transaction {
         Transaction {
             kind,
             client,
@@ -90,7 +90,7 @@ mod tests {
         }
     }
 
-    fn balance(engine: &Engine, client: u16) -> (Amount, Amount) {
+    fn balance(engine: &Engine, client: ClientId) -> (Amount, Amount) {
         let (_, account) = engine
             .accounts()
             .find(|&(id, _)| id == client)

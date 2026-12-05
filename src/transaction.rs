@@ -2,6 +2,7 @@ use std::io::Read;
 
 use serde::Deserialize;
 
+use crate::account::ClientId;
 use crate::amount::Amount;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -18,7 +19,7 @@ pub enum TransactionKind {
 pub struct Transaction {
     #[serde(rename = "type")]
     pub kind: TransactionKind,
-    pub client: u16,
+    pub client: ClientId,
     pub tx: u32,
     pub amount: Option<Amount>,
 }
