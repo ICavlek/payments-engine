@@ -1,0 +1,148 @@
+# payments-engine
+
+A toy payments engine. It reads a stream of transactions from a CSV file,
+applies them to client accounts and writes the final state of every account
+as CSV to stdout.
+
+```sh
+cargo run --release -- transactions.csv > accounts.csv
+```
+
+Warnings and the final summary go to **stderr**, so stdout always carries
+only the CSV.
+
+## Status
+
+Work in progress, built in small commits.
+
+| Feature | Status |
+|---|---|
+| Deposit | done |
+| Withdrawal (fails without changing state if funds are insufficient) | done |
+| Dispute | planned |
+| Resolve | planned |
+| Chargeback (locks the account) | planned |
+| Locked-account rules, duplicate transaction IDs, client mismatch | planned |
+| `--workers` flag and benchmarks (single vs. multi-threaded) | planned |
+
+Until disputes, resolves and chargebacks are implemented, those rows are
+reported as warnings (`... is not supported yet`) and skipped. They are never
+dropped silently.
+
+## Input and output
+
+Input columns: `type, client, tx, amount`. Whitespace around fields is
+accepted, and `dispute`, `resolve` and `chargeback` rows may omit the amount.
+
+Output columns: `client, available, held, total, locked`. Amounts are printed
+with exactly four decimals and rows are sorted by client ID, which makes the
+output deterministic.
+
+```
+client,available,held,total,locked
+1,1.5000,0.0000,1.5000,false
+2,2.0000,0.0000,2.0000,false
+```
+
+## Design
+
+- **`Amount`** (`src/amount.rs`): money is an integer count of 1/10,000 units
+  in an `i64`. No floating point is used anywhere. Parsing accepts up to four
+  decimals and rejects negatives, junk and overflow. Arithmetic is checked.
+- **`Account`** (`src/account.rs`): holds `available`, `held` and `locked`.
+  `total` is derived, so it cannot drift from `available + held`. Operations
+  that fail leave the account unchanged.
+- **`Engine`** (`src/engine.rs`): one `Account` per client, created on first
+  mention. `process` returns a typed `EngineError` for every rejected
+  transaction.
+- **Reader** (`src/transaction.rs`): streams one CSV record at a time, so
+  memory does not depend on the input size.
+- **Runner** (`src/runner.rs`): connects the reader to the engine, logs a
+  warning for every skipped row and returns processed and skipped counts.
+- **Output** (`src/output.rs`): writes the accounts as CSV to any `Write`.
+
+Types carry the invariants: `Amount` cannot be negative, `ClientId` is a
+`u16`, and the engine and the account only change state through methods that
+check for overflow and insufficient funds.
+
+### Errors and logging
+
+- Library errors are typed (`thiserror`). `AppError` covers failures that stop
+  a run (I/O, CSV, account arithmetic). `main` uses `anyhow` for context.
+- A row that cannot be parsed, or that the engine rejects, is logged as a
+  `WARN` with its record number (and client and tx when known), counted, and
+  skipped. The run continues.
+- Logging uses `tracing` and goes to stderr. `RUST_LOG` controls the level and
+  defaults to `info`.
+- Exit codes: `0` when the file was processed, even if some rows were skipped;
+  `1` for a fatal error such as an unreadable file; `2` for a usage error.
+
+## Assumptions
+
+- Amounts have at most four decimals. A value with more is rejected, not
+  rounded, because silently changing money is worse than skipping a row.
+- The largest representable amount is about 922,337,203,685,477.5807 (the
+  limit of an `i64` in 1/10,000 units). A deposit that would overflow a
+  balance is rejected.
+- Transactions appear in chronological order in the file.
+- A client's account is created the first time it is mentioned.
+- A skipped row never affects any account.
+
+Assumptions for the dispute flow will be added as it is implemented. The
+current plan is: only deposits can be disputed; a dispute must come from the
+client that owns the transaction; a duplicate transaction ID is ignored with a
+warning; a locked account accepts no further transactions.
+
+## Testing
+
+```sh
+cargo test
+cargo clippy --all-targets
+cargo fmt --check
+```
+
+- Unit tests cover parsing and formatting of amounts, account arithmetic,
+  engine behaviour, the CSV reader, the output writer and the runner,
+  including that warnings are emitted.
+- Integration tests in `tests/cli.rs` run the real binary against sample files
+  in `tests/data/`: the example from the specification, a file with bad rows,
+  a missing argument, an unreadable file and `--help`.
+
+## Limits
+
+- **Memory.** Streaming keeps the input out of memory, and only the accounts
+  are held. The account map is bounded by the number of clients, at most
+  65,536. Once disputes are added, the engine also stores deposits so it can
+  find them by transaction ID. That map grows with the number of deposits, up
+  to the `u32` ID space, and cannot be capped without breaking disputes.
+- **Single-threaded.** Rows are processed one at a time, in file order. This is
+  the baseline, and it is deliberately the simplest correct version.
+- **Output size.** At most 65,536 rows (about 5 MB in the worst case), written
+  once at the end.
+- **No persistence.** State lives in memory for the length of one run.
+
+## Scaling: where this goes next
+
+The engine owns all of its state and touches one client per transaction, so it
+can be sharded without changes. The plan, in phases:
+
+1. **Sequential engine** (this phase). Correctness first.
+2. **Sharded engine.** One reader parses rows and buffers them per shard
+   (`client % N`). Batches go over bounded channels (backpressure keeps memory
+   flat) to N workers, each owning a plain `Engine` and its own maps, so no
+   locks or concurrent maps are needed. Rows of one client always reach the
+   same worker, in file order. Accounts are merged and written once at the end.
+   Verification: the sharded output must equal the sequential output for several
+   worker counts. Benchmarks will compare one and many workers, both in memory
+   and with a simulated per-transaction cost.
+3. **Beyond a toy**, described here, not built:
+   - Disputes that arrive before their transaction: park them in a pending
+     store with a TTL and apply them when the transaction arrives.
+   - Execution that calls out to databases and other services: asynchronous I/O
+     and pipelining per shard, since latency dominates.
+   - A durable, append-only event log, with balances rebuilt by replay.
+   - Idempotent handling of retries, giving exactly-once effects.
+   - Spilling the deposit map to an external store keyed by transaction ID.
+   - Transfers between clients, which touch two shards and need coordination.
+   - Many concurrent TCP streams: one reader per stream feeding the same shard
+     channels, with ordering guaranteed only within a stream.
