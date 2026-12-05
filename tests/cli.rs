@@ -1,0 +1,65 @@
+use std::fs;
+use std::process::{Command, Output};
+
+fn run(file: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_payments-engine"))
+        .arg(format!("tests/data/{file}"))
+        .output()
+        .expect("binary runs")
+}
+
+fn sorted_lines(text: &str) -> Vec<String> {
+    let mut lines: Vec<_> = text.lines().map(str::to_owned).collect();
+    lines.sort();
+    lines
+}
+
+#[test]
+fn basic_example_matches_expected_output() {
+    let output = run("basic.csv");
+    let expected = fs::read_to_string("tests/data/basic.expected.csv").unwrap();
+
+    assert!(output.status.success());
+    assert_eq!(
+        sorted_lines(&String::from_utf8(output.stdout).unwrap()),
+        sorted_lines(&expected)
+    );
+}
+
+#[test]
+fn bad_rows_are_warned_about_and_valid_rows_still_processed() {
+    let output = run("bad_rows.csv");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+
+    assert!(output.status.success());
+    assert_eq!(
+        sorted_lines(&stdout),
+        sorted_lines("client,available,held,total,locked\n1,3.0000,0.0000,3.0000,false\n")
+    );
+    for record in 2..=5 {
+        assert!(
+            stderr.contains(&format!("record {record} skipped")),
+            "missing warning for record {record}: {stderr}"
+        );
+    }
+    assert!(stderr.contains("processed 2 rows, skipped 4"));
+}
+
+#[test]
+fn missing_argument_prints_usage_and_fails() {
+    let output = Command::new(env!("CARGO_BIN_EXE_payments-engine"))
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8(output.stderr).unwrap().contains("usage"));
+}
+
+#[test]
+fn unreadable_file_fails_with_error() {
+    let output = run("does_not_exist.csv");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8(output.stderr).unwrap().contains("error"));
+}
