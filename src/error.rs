@@ -1,7 +1,7 @@
 use thiserror::Error;
 
 use crate::domain::AccountError;
-use crate::ids::IdError;
+use crate::input::IdError;
 
 /// Failures that stop a whole run, as opposed to per-row problems, which are
 /// reported as warnings and skipped.

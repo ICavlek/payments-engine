@@ -5,8 +5,7 @@ use tracing::warn;
 use crate::config::Config;
 use crate::engine::Engine;
 use crate::error::AppError;
-use crate::ids::{IdError, IdRegistry};
-use crate::input::read_transactions;
+use crate::input::{IdError, IdRegistry, read_transactions};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Report {
