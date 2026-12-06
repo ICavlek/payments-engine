@@ -1,11 +1,37 @@
 use std::fs;
 use std::process::{Command, Output};
 
+const SETTINGS: [&str; 7] = [
+    "PAYMENTS_SHARDS",
+    "PAYMENTS_WORKER_THREADS",
+    "PAYMENTS_BATCH_SIZE",
+    "PAYMENTS_CHANNEL_CAPACITY",
+    "PAYMENTS_MAX_TRACKED_TRANSACTIONS",
+    "PAYMENTS_PREALLOCATE_TRACKED_TRANSACTIONS",
+    "PAYMENTS_PREALLOCATE_MAPS_SIZE",
+];
+
 fn run(file: &str) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_payments-engine"))
+    run_with(file, &[], &[])
+}
+
+/// Runs the binary on a sample file with extra arguments and environment
+/// variables, after clearing every setting the machine might have defined.
+fn run_with(file: &str, args: &[&str], envs: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_payments-engine"));
+    for name in SETTINGS {
+        command.env_remove(name);
+    }
+    command
         .arg(format!("tests/data/{file}"))
+        .args(args)
+        .envs(envs.iter().copied())
         .output()
         .expect("binary runs")
+}
+
+fn stderr_of(output: &Output) -> String {
+    String::from_utf8(output.stderr.clone()).unwrap()
 }
 
 fn sorted_lines(text: &str) -> Vec<String> {
@@ -250,4 +276,48 @@ fn extra_argument_fails_with_usage_error() {
         .unwrap();
 
     assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn startup_logs_the_default_configuration() {
+    let output = run("basic.csv");
+
+    let stderr = stderr_of(&output);
+    assert!(output.status.success());
+    assert!(stderr.contains("configuration"));
+    assert!(stderr.contains("shards: 4"));
+    assert!(stderr.contains("batch_size: 4096"));
+}
+
+#[test]
+fn a_setting_can_come_from_the_environment() {
+    let output = run_with("basic.csv", &[], &[("PAYMENTS_SHARDS", "8")]);
+
+    assert!(output.status.success());
+    assert!(stderr_of(&output).contains("shards: 8"));
+}
+
+#[test]
+fn a_flag_wins_over_the_environment() {
+    let output = run_with("basic.csv", &["--shards", "2"], &[("PAYMENTS_SHARDS", "8")]);
+
+    assert!(output.status.success());
+    assert!(stderr_of(&output).contains("shards: 2"));
+}
+
+#[test]
+fn an_out_of_range_setting_stops_the_run_with_a_usage_error() {
+    let output = run_with("basic.csv", &[], &[("PAYMENTS_SHARDS", "0")]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(stderr_of(&output).contains("shards must be between 1 and 1024, got 0"));
+}
+
+#[test]
+fn a_setting_that_is_not_a_number_stops_the_run() {
+    let output = run_with("basic.csv", &["--batch-size", "lots"], &[]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
 }

@@ -3,7 +3,9 @@ use std::io::{self, BufReader, IsTerminal};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser};
+use payments_engine::config::{Config, ConfigOverrides};
 use payments_engine::output::write_accounts;
 use payments_engine::runner::process_stream;
 use tracing::info;
@@ -16,11 +18,21 @@ use tracing_subscriber::EnvFilter;
 struct Cli {
     /// CSV file with the transactions to process
     input: PathBuf,
+
+    #[command(flatten)]
+    config: ConfigOverrides,
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    let config = match Config::from_overrides(&cli.config) {
+        Ok(config) => config,
+        Err(error) => Cli::command()
+            .error(ErrorKind::ValueValidation, error)
+            .exit(),
+    };
     init_tracing();
+    info!(?config, "configuration");
     run(&cli.input)
 }
 

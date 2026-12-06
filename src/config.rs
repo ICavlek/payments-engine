@@ -1,3 +1,4 @@
+use clap::Args;
 use thiserror::Error;
 
 const SHARDS: Bounds = Bounds { min: 1, max: 1_024 };
@@ -84,7 +85,59 @@ impl Default for Config {
     }
 }
 
+/// Settings given on the command line or in the environment. Every field is
+/// optional: what is not given keeps its default. A flag wins over the
+/// environment variable.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
+pub struct ConfigOverrides {
+    /// Partitions of clients, each with its own engine and channel
+    #[arg(long, env = "PAYMENTS_SHARDS")]
+    pub shards: Option<usize>,
+    /// Threads that run the shard tasks
+    #[arg(long, env = "PAYMENTS_WORKER_THREADS")]
+    pub worker_threads: Option<usize>,
+    /// Rows read per chunk before it is split between the shards
+    #[arg(long, env = "PAYMENTS_BATCH_SIZE")]
+    pub batch_size: Option<usize>,
+    /// Batches queued per shard before the reader waits
+    #[arg(long, env = "PAYMENTS_CHANNEL_CAPACITY")]
+    pub channel_capacity: Option<usize>,
+    /// Most deposits and transaction IDs the engines may remember in total
+    #[arg(long, env = "PAYMENTS_MAX_TRACKED_TRANSACTIONS")]
+    pub max_tracked_transactions: Option<u64>,
+    /// Transaction IDs to reserve room for at startup (0 turns it off)
+    #[arg(long, env = "PAYMENTS_PREALLOCATE_TRACKED_TRANSACTIONS")]
+    pub preallocate_tracked_transactions: Option<u64>,
+    /// Deposit records to reserve room for at startup, in total (0 turns it off)
+    #[arg(long, env = "PAYMENTS_PREALLOCATE_MAPS_SIZE")]
+    pub preallocate_maps_size: Option<u64>,
+}
+
 impl Config {
+    /// Builds the configuration from the defaults and whatever was given, then
+    /// validates it.
+    pub fn from_overrides(overrides: &ConfigOverrides) -> Result<Self, ConfigError> {
+        let defaults = Self::default();
+        Self {
+            shards: overrides.shards.unwrap_or(defaults.shards),
+            worker_threads: overrides.worker_threads.unwrap_or(defaults.worker_threads),
+            batch_size: overrides.batch_size.unwrap_or(defaults.batch_size),
+            channel_capacity: overrides
+                .channel_capacity
+                .unwrap_or(defaults.channel_capacity),
+            max_tracked_transactions: overrides
+                .max_tracked_transactions
+                .unwrap_or(defaults.max_tracked_transactions),
+            preallocate_tracked_transactions: overrides
+                .preallocate_tracked_transactions
+                .unwrap_or(defaults.preallocate_tracked_transactions),
+            preallocate_maps_size: overrides
+                .preallocate_maps_size
+                .unwrap_or(defaults.preallocate_maps_size),
+        }
+        .validate()
+    }
+
     /// Checks every setting against its allowed range, so a typo such as
     /// `shards = 0` or `shards = 100000` fails at startup with a clear message.
     pub fn validate(self) -> Result<Self, ConfigError> {
@@ -134,7 +187,93 @@ fn check(setting: &'static str, value: u64, bounds: Bounds) -> Result<(), Config
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser;
+
     use super::*;
+
+    #[derive(Debug, Parser)]
+    struct TestCli {
+        #[command(flatten)]
+        overrides: ConfigOverrides,
+    }
+
+    fn parse(args: &[&str]) -> ConfigOverrides {
+        let args = std::iter::once("test").chain(args.iter().copied());
+        TestCli::try_parse_from(args).unwrap().overrides
+    }
+
+    #[test]
+    fn nothing_given_keeps_the_defaults() {
+        let config = Config::from_overrides(&ConfigOverrides::default());
+
+        assert_eq!(config, Ok(Config::default()));
+    }
+
+    #[test]
+    fn given_values_replace_the_defaults_and_the_rest_stay() {
+        let overrides = parse(&["--shards", "8", "--batch-size", "100"]);
+
+        let config = Config::from_overrides(&overrides).unwrap();
+
+        assert_eq!(config.shards, 8);
+        assert_eq!(config.batch_size, 100);
+        assert_eq!(config.channel_capacity, Config::default().channel_capacity);
+    }
+
+    #[test]
+    fn every_setting_has_a_flag() {
+        let overrides = parse(&[
+            "--shards",
+            "2",
+            "--worker-threads",
+            "3",
+            "--batch-size",
+            "4",
+            "--channel-capacity",
+            "5",
+            "--max-tracked-transactions",
+            "600",
+            "--preallocate-tracked-transactions",
+            "70",
+            "--preallocate-maps-size",
+            "8",
+        ]);
+
+        assert_eq!(
+            Config::from_overrides(&overrides),
+            Ok(Config {
+                shards: 2,
+                worker_threads: 3,
+                batch_size: 4,
+                channel_capacity: 5,
+                max_tracked_transactions: 600,
+                preallocate_tracked_transactions: 70,
+                preallocate_maps_size: 8,
+            })
+        );
+    }
+
+    #[test]
+    fn given_values_are_validated() {
+        let overrides = parse(&["--shards", "0"]);
+
+        assert_eq!(
+            Config::from_overrides(&overrides),
+            Err(ConfigError::OutOfRange {
+                setting: "shards",
+                value: 0,
+                min: 1,
+                max: 1_024,
+            })
+        );
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_number_is_a_usage_error() {
+        let result = TestCli::try_parse_from(["test", "--shards", "many"]);
+
+        assert!(result.is_err());
+    }
 
     #[test]
     fn defaults_are_valid() {
