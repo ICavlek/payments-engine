@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use crate::account::{Account, ClientId};
+use crate::domain::{Account, ClientId};
 use crate::error::AppError;
 
 /// Writes the final account state as CSV, sorted by client for stable output.
@@ -30,8 +30,8 @@ pub fn write_accounts<'a, W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::account::AccountError;
-    use crate::amount::Amount;
+    use crate::domain::AccountError;
+    use crate::domain::Amount;
     use crate::engine::Engine;
     use crate::transaction::{Transaction, TransactionKind};
 

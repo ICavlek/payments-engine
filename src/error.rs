@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-use crate::account::AccountError;
+use crate::domain::AccountError;
 use crate::ids::IdError;
 
 /// Failures that stop a whole run, as opposed to per-row problems, which are

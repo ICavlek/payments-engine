@@ -2,8 +2,7 @@ use std::collections::HashMap;
 
 use thiserror::Error;
 
-use crate::account::{Account, AccountError, ClientId};
-use crate::amount::Amount;
+use crate::domain::{Account, AccountError, Amount, ClientId};
 use crate::transaction::{Transaction, TransactionKind, TxId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -179,7 +178,7 @@ fn find_deposit<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::amount::Amount;
+    use crate::domain::Amount;
 
     fn amount(s: &str) -> Amount {
         s.parse().unwrap()

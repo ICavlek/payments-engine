@@ -2,8 +2,7 @@ use std::io::Read;
 
 use serde::Deserialize;
 
-use crate::account::ClientId;
-use crate::amount::Amount;
+use crate::domain::{Amount, ClientId};
 use crate::error::AppError;
 
 pub type TxId = u32;

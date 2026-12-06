@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-use crate::amount::Amount;
+use super::amount::Amount;
 
 pub type ClientId = u16;
 
