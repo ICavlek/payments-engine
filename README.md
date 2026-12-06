@@ -23,7 +23,7 @@ Work in progress, built in small commits.
 | Resolve | done |
 | Chargeback (locks the account) | done |
 | Locked account rejects every transaction | done |
-| Duplicate IDs across deposits and withdrawals | planned |
+| Duplicate transaction IDs across deposits and withdrawals | done |
 | `--workers`, `--batch-size`, `--channel-capacity` (see [Configuration](#configuration-planned)) | planned |
 | Benchmarks, single vs. multi-threaded (see [Benchmarks](#benchmarks-planned)) | planned |
 
@@ -112,8 +112,10 @@ Dispute assumptions:
   it, and since the account is now locked, nothing more can be applied to it.
 - Because a resolved deposit is back in its normal state, it can be disputed
   again. The spec does not say a resolve is final, so this is allowed.
-- A deposit that reuses an existing deposit transaction ID is rejected with a
-  warning. Checking IDs across withdrawals as well is planned.
+- Transaction IDs are unique across deposits and withdrawals. A row that
+  reuses the ID of an accepted deposit or withdrawal is rejected with a
+  warning. This protects against a partner resending a row, which would
+  otherwise debit a client twice. A rejected row does not use up its ID.
 
 - A locked account is frozen: every later row for it, whatever its type, is
   rejected with a warning and changes nothing. The spec only says the account
@@ -140,9 +142,11 @@ cargo fmt --check
 
 - **Memory.** Streaming keeps the input out of memory, and only the accounts
   are held. The account map is bounded by the number of clients, at most
-  65,536. Once disputes are added, the engine also stores deposits so it can
-  find them by transaction ID. That map grows with the number of deposits, up
-  to the `u32` ID space, and cannot be capped without breaking disputes.
+  65,536. The engine also stores every deposit so a dispute can find it by
+  transaction ID, and a set of every accepted transaction ID to detect
+  repeats. Both grow with the number of transactions, up to the `u32` ID space
+  (a few bytes per ID plus hash-table overhead), and cannot be capped without
+  breaking disputes or duplicate detection.
 - **Single-threaded.** Rows are processed one at a time, in file order. This is
   the baseline, and it is deliberately the simplest correct version.
 - **Output size.** At most 65,536 rows (about 5 MB in the worst case), written

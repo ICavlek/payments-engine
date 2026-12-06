@@ -117,6 +117,24 @@ fn deposit_that_would_overflow_the_total_is_rejected_and_the_report_is_complete(
 }
 
 #[test]
+fn repeated_transaction_ids_are_rejected_with_warnings() {
+    let output = run("duplicates.csv");
+    let expected = fs::read_to_string("tests/data/duplicates.expected.csv").unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+
+    assert!(output.status.success());
+    assert_eq!(
+        sorted_lines(&String::from_utf8(output.stdout).unwrap()),
+        sorted_lines(&expected)
+    );
+    for record in 3..=5 {
+        assert!(stderr.contains(&format!("record={record}")));
+    }
+    assert!(stderr.contains("transaction id is already in use"));
+    assert!(stderr.contains("processed=2 skipped=3"));
+}
+
+#[test]
 fn bad_rows_are_warned_about_and_valid_rows_still_processed() {
     let output = run("bad_rows.csv");
     let stdout = String::from_utf8(output.stdout).unwrap();
