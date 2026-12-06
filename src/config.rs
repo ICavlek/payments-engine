@@ -13,6 +13,7 @@ const TRACKED_TRANSACTIONS: Bounds = Bounds {
 };
 
 const DEFAULT_SHARDS: usize = 4;
+const DEFAULT_WORKER_THREADS: usize = 4;
 const DEFAULT_BATCH_SIZE: usize = 4_096;
 const DEFAULT_CHANNEL_CAPACITY: usize = 64;
 const DEFAULT_MAX_TRACKED_TRANSACTIONS: u64 = 50_000_000;
@@ -42,7 +43,9 @@ pub enum ConfigError {
 pub struct Config {
     /// Partitions of clients. Each shard owns an engine and a channel.
     pub shards: usize,
-    /// Threads that run the shard tasks.
+    /// Threads that run the shard tasks. A fixed default, so a run behaves the
+    /// same on every machine; it matches the default shard count, so each
+    /// shard can have a thread to itself.
     pub worker_threads: usize,
     /// Rows read per chunk before it is split between the shards.
     pub batch_size: usize,
@@ -69,10 +72,9 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
         Self {
             shards: DEFAULT_SHARDS,
-            worker_threads: cpus.clamp(WORKER_THREADS.min as usize, WORKER_THREADS.max as usize),
+            worker_threads: DEFAULT_WORKER_THREADS,
             batch_size: DEFAULT_BATCH_SIZE,
             channel_capacity: DEFAULT_CHANNEL_CAPACITY,
             max_tracked_transactions: DEFAULT_MAX_TRACKED_TRANSACTIONS,
@@ -151,7 +153,7 @@ mod tests {
         assert_eq!(config.max_tracked_transactions, 50_000_000);
         assert_eq!(config.preallocate_tracked_transactions, 50_000_000);
         assert_eq!(config.preallocate_maps_size, 29_360_128);
-        assert!(config.worker_threads >= 1);
+        assert_eq!(config.worker_threads, 4);
     }
 
     #[test]
