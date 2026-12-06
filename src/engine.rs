@@ -13,6 +13,8 @@ pub enum EngineError {
     ZeroAmount,
     #[error("client has no account")]
     UnknownClient,
+    #[error("cannot reserve memory for {requested} {what}")]
+    CannotReserve { what: &'static str, requested: u64 },
     #[error("account is locked")]
     AccountLocked,
     #[error("transaction id is already in use")]
@@ -52,6 +54,29 @@ pub struct Engine {
 impl Engine {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An engine with room reserved for `deposits` deposit records and
+    /// `accounts` accounts, so the maps do not have to double (briefly needing
+    /// both the old and the new table) and a machine without the memory fails
+    /// here, at startup.
+    pub fn with_capacity(deposits: usize, accounts: usize) -> Result<Self, EngineError> {
+        let mut engine = Self::new();
+        engine
+            .deposits
+            .try_reserve(deposits)
+            .map_err(|_| EngineError::CannotReserve {
+                what: "deposit records",
+                requested: deposits as u64,
+            })?;
+        engine
+            .accounts
+            .try_reserve(accounts)
+            .map_err(|_| EngineError::CannotReserve {
+                what: "accounts",
+                requested: accounts as u64,
+            })?;
+        Ok(engine)
     }
 
     pub fn accounts(&self) -> impl Iterator<Item = (ClientId, &Account)> {
@@ -233,6 +258,41 @@ mod tests {
         assert!(results[..4].iter().all(Result::is_ok));
         assert_eq!(balance(&engine, 1), (amount("1.5"), amount("1.5")));
         assert_eq!(balance(&engine, 2), (amount("2.0"), amount("2.0")));
+    }
+
+    #[test]
+    fn reserves_room_for_the_requested_records_and_accounts() {
+        let engine = Engine::with_capacity(1_000, 100).unwrap();
+
+        assert!(engine.deposits.capacity() >= 1_000);
+        assert!(engine.accounts.capacity() >= 100);
+        assert_eq!(engine.accounts().count(), 0);
+    }
+
+    #[test]
+    fn memory_that_cannot_be_reserved_fails_at_startup_naming_what_it_was() {
+        let deposits = Engine::with_capacity(usize::MAX, 0).unwrap_err();
+        let accounts = Engine::with_capacity(0, usize::MAX).unwrap_err();
+
+        assert_eq!(
+            deposits,
+            EngineError::CannotReserve {
+                what: "deposit records",
+                requested: usize::MAX as u64
+            }
+        );
+        assert_eq!(
+            accounts,
+            EngineError::CannotReserve {
+                what: "accounts",
+                requested: usize::MAX as u64
+            }
+        );
+        assert!(
+            deposits
+                .to_string()
+                .starts_with("cannot reserve memory for")
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use thiserror::Error;
 
 use crate::domain::AccountError;
+use crate::engine::EngineError;
 use crate::input::IdError;
 
 /// Failures that stop a whole run, as opposed to per-row problems, which are
@@ -19,4 +20,6 @@ pub enum AppError {
     Account(#[from] AccountError),
     #[error(transparent)]
     Ids(#[from] IdError),
+    #[error(transparent)]
+    Engine(#[from] EngineError),
 }

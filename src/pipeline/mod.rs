@@ -18,7 +18,10 @@ pub use report::{Report, apply};
 /// and counted, never dropped silently. Running out of room for transaction
 /// IDs is different: it affects every later row, so it stops the run.
 pub fn process_stream<R: Read>(input: R, config: &Config) -> Result<(Engine, Report), AppError> {
-    let mut engine = Engine::new();
+    // The setting is a total for all shards; each engine reserves its share.
+    let deposits = config.preallocate_maps_size / config.shards as u64;
+    let mut engine =
+        Engine::with_capacity(deposits as usize, config.preallocate_accounts as usize)?;
     let mut ids = IdRegistry::from_config(config)?;
     let mut report = Report::default();
 
@@ -57,6 +60,7 @@ pub fn process_stream<R: Read>(input: R, config: &Config) -> Result<(Engine, Rep
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::EngineError;
     use crate::pipeline::capture::capture;
 
     /// A small configuration, so tests do not reserve the default memory.
@@ -65,6 +69,7 @@ mod tests {
             max_tracked_transactions: limit,
             preallocate_tracked_transactions: 0,
             preallocate_maps_size: 0,
+            preallocate_accounts: 0,
             ..Config::default()
         }
     }
@@ -272,6 +277,25 @@ mod tests {
 
         assert!(outcome.is_ok());
         assert!(!logs.contains("reached"));
+    }
+
+    #[test]
+    fn engine_memory_that_cannot_be_reserved_fails_before_any_row_is_read() {
+        let config = Config {
+            shards: 1,
+            preallocate_maps_size: u64::MAX,
+            ..small(1_000)
+        };
+
+        let (outcome, _) = run_with(&rows(1), &config);
+
+        assert!(matches!(
+            outcome,
+            Err(AppError::Engine(EngineError::CannotReserve {
+                what: "deposit records",
+                ..
+            }))
+        ));
     }
 
     #[test]

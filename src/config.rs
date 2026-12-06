@@ -25,6 +25,9 @@ const DEFAULT_MAX_TRACKED_TRANSACTIONS: u64 = 50_000_000;
 const DEFAULT_PREALLOCATE_TRACKED_TRANSACTIONS: u64 = DEFAULT_MAX_TRACKED_TRANSACTIONS;
 const DEFAULT_PREALLOCATE_MAPS_SIZE: u64 = 29_360_128;
 const DEFAULT_CAPACITY_WARNING_PERCENT: u8 = 80;
+/// Client IDs are a `u16`, so there are at most this many accounts.
+const MAX_ACCOUNTS: u64 = 65_536;
+const DEFAULT_PREALLOCATE_ACCOUNTS: u64 = MAX_ACCOUNTS;
 
 #[derive(Debug, Clone, Copy)]
 struct Bounds {
@@ -77,6 +80,10 @@ pub struct Config {
     /// Share of `max_tracked_transactions` at which a warning is logged once.
     /// A second, louder warning follows at 95%, so the maximum is 94.
     pub capacity_warning_percent: u8,
+    /// Accounts to reserve room for at startup, in each engine. `0` turns it
+    /// off. There can never be more than 65,536 accounts (a client ID is a
+    /// `u16`), so reserving them all costs about 4 MB, whatever the input.
+    pub preallocate_accounts: u64,
 }
 
 impl Default for Config {
@@ -90,6 +97,7 @@ impl Default for Config {
             preallocate_tracked_transactions: DEFAULT_PREALLOCATE_TRACKED_TRANSACTIONS,
             preallocate_maps_size: DEFAULT_PREALLOCATE_MAPS_SIZE,
             capacity_warning_percent: DEFAULT_CAPACITY_WARNING_PERCENT,
+            preallocate_accounts: DEFAULT_PREALLOCATE_ACCOUNTS,
         }
     }
 }
@@ -125,6 +133,9 @@ pub struct ConfigOverrides {
     /// Percent of the tracked-transaction limit at which a warning is logged
     #[arg(long, env = "PAYMENTS_CAPACITY_WARNING_PERCENT")]
     pub capacity_warning_percent: Option<u8>,
+    /// Accounts to reserve room for at startup, in each engine (0 turns it off)
+    #[arg(long, env = "PAYMENTS_PREALLOCATE_ACCOUNTS")]
+    pub preallocate_accounts: Option<u64>,
 }
 
 impl ConfigOverrides {
@@ -145,6 +156,7 @@ impl ConfigOverrides {
             capacity_warning_percent: self
                 .capacity_warning_percent
                 .or(lower.capacity_warning_percent),
+            preallocate_accounts: self.preallocate_accounts.or(lower.preallocate_accounts),
         }
     }
 
@@ -200,6 +212,9 @@ impl Config {
             capacity_warning_percent: overrides
                 .capacity_warning_percent
                 .unwrap_or(defaults.capacity_warning_percent),
+            preallocate_accounts: overrides
+                .preallocate_accounts
+                .unwrap_or(defaults.preallocate_accounts),
         }
         .validate()
     }
@@ -238,6 +253,14 @@ impl Config {
             "capacity_warning_percent",
             self.capacity_warning_percent as u64,
             CAPACITY_WARNING_PERCENT,
+        )?;
+        check(
+            "preallocate_accounts",
+            self.preallocate_accounts,
+            Bounds {
+                min: 0,
+                max: MAX_ACCOUNTS,
+            },
         )?;
         Ok(self)
     }
@@ -310,6 +333,8 @@ mod tests {
             "8",
             "--capacity-warning-percent",
             "50",
+            "--preallocate-accounts",
+            "9",
         ]);
 
         assert_eq!(
@@ -323,6 +348,7 @@ mod tests {
                 preallocate_tracked_transactions: 70,
                 preallocate_maps_size: 8,
                 capacity_warning_percent: 50,
+                preallocate_accounts: 9,
             })
         );
     }
@@ -429,6 +455,7 @@ mod tests {
         assert_eq!(config.preallocate_tracked_transactions, 50_000_000);
         assert_eq!(config.preallocate_maps_size, 29_360_128);
         assert_eq!(config.capacity_warning_percent, 80);
+        assert_eq!(config.preallocate_accounts, 65_536);
         assert_eq!(config.worker_threads, 4);
     }
 
@@ -443,6 +470,7 @@ mod tests {
             preallocate_tracked_transactions: 0,
             preallocate_maps_size: 0,
             capacity_warning_percent: 1,
+            preallocate_accounts: 0,
         };
         let highest = Config {
             shards: 1_024,
@@ -453,6 +481,7 @@ mod tests {
             preallocate_tracked_transactions: u32::MAX as u64,
             preallocate_maps_size: u32::MAX as u64,
             capacity_warning_percent: 94,
+            preallocate_accounts: 65_536,
         };
 
         assert!(lowest.validate().is_ok());
@@ -535,6 +564,24 @@ mod tests {
 
             assert!(config.validate().is_err(), "{percent} should be rejected");
         }
+    }
+
+    #[test]
+    fn there_cannot_be_more_accounts_than_client_ids() {
+        let config = Config {
+            preallocate_accounts: 65_537,
+            ..Config::default()
+        };
+
+        assert_eq!(
+            config.validate(),
+            Err(ConfigError::OutOfRange {
+                setting: "preallocate_accounts",
+                value: 65_537,
+                min: 0,
+                max: 65_536,
+            })
+        );
     }
 
     #[test]

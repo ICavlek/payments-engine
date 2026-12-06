@@ -1,7 +1,8 @@
 use std::fs;
 use std::process::{Command, Output};
 
-const SETTINGS: [&str; 9] = [
+const SETTINGS: [&str; 10] = [
+    "PAYMENTS_PREALLOCATE_ACCOUNTS",
     "PAYMENTS_CAPACITY_WARNING_PERCENT",
     "PAYMENTS_CONFIG",
     "PAYMENTS_SHARDS",
