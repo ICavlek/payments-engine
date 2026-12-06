@@ -53,8 +53,6 @@ impl Account {
             .available
             .checked_add(amount)
             .ok_or(AccountError::Overflow)?;
-        // `total` must stay representable, or the account could no longer be
-        // written to the output.
         available
             .checked_add(self.held)
             .ok_or(AccountError::Overflow)?;

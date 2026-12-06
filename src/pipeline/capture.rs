@@ -1,5 +1,3 @@
-//! Test helper: runs some code with a log subscriber that records its output.
-
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 

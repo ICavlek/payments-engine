@@ -1,5 +1,3 @@
-//! Turns the raw input into transactions the engine can apply.
-
 pub mod ids;
 pub mod reader;
 

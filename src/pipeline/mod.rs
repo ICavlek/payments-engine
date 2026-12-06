@@ -18,7 +18,6 @@ pub use report::{Report, apply};
 /// and counted, never dropped silently. Running out of room for transaction
 /// IDs is different: it affects every later row, so it stops the run.
 pub fn process_stream<R: Read>(input: R, config: &Config) -> Result<(Engine, Report), AppError> {
-    // The setting is a total for all shards; each engine reserves its share.
     let deposits = config.preallocate_maps_size / config.shards as u64;
     let mut engine =
         Engine::with_capacity(deposits as usize, config.preallocate_accounts as usize)?;
