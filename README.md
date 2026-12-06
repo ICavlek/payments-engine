@@ -236,18 +236,24 @@ transaction ID, or sharding across machines (see [Scaling](#scaling-where-this-g
 ### Benchmarks (planned)
 
 A deterministic generator will produce inputs of a chosen size (for example
-one million rows) and a Criterion harness will measure rows per second for each
-worker count. Every benchmark first checks that its output equals the
-sequential output, so a faster but wrong version is never reported.
+one million rows), with uniform or skewed client traffic, and a Criterion
+harness will compare the plain sequential loop with the sharded pipeline for
+different shard counts, in rows per second. Every benchmark first checks that
+its output equals the sequential output, so a faster but wrong version is never
+reported.
 
-Two scenarios will be measured and reported as they come out:
+Processing a row in memory costs nanoseconds, so parsing and I/O dominate.
+Sharding may show little or no gain here, and can be slower on small inputs
+because of routing and channel overhead. The numbers will be reported as they
+come out.
 
-- **Pure in-memory.** Processing a row costs nanoseconds, so parsing and I/O
-  dominate. Sharding may show little or no gain here, and can be slower on
-  small inputs because of routing and channel overhead.
-- **Simulated execution cost.** A configurable per-transaction delay standing
-  in for a database or RPC call. This is where extra workers should scale
-  close to linearly.
+Skewed traffic matters: all rows of a client go through one shard, so a few
+very busy clients keep one shard working while the others idle. A uniform
+generator would hide this.
+
+A latency benchmark, with remote calls in the execution path, is deliberately
+left out. It is only meaningful once we know which services are called and where
+the time goes (see [Beyond a toy](#beyond-a-toy-what-real-services-change)).
 
 ### Scaling: where this goes next
 
@@ -256,30 +262,64 @@ can be sharded by client with one caveat, described below. The plan, in
 phases:
 
 1. **Sequential engine** (this phase). Correctness first.
-2. **Sharded engine.** One reader parses rows and buffers them per shard
-   (`client % N`). Batches go over bounded channels (backpressure keeps memory
-   flat) to N workers, each owning a plain `Engine` and its own maps, so no
-   locks or concurrent maps are needed. Rows of one client always reach the
-   same worker, in file order. Accounts are merged and written once at the end.
+2. **Sharded engine.** An async reader parses rows and collects them in chunks
+   of `batch_size`. Each chunk is split by `client % shards`, and the pieces go
+   over bounded channels (`send().await`, so a slow shard slows the reader and
+   memory stays flat) to one task per shard. Each task owns a plain `Engine`
+   and its own maps, so no locks or concurrent maps are needed, and applies its
+   rows one at a time. Rows of one client always reach the same task in file
+   order. Accounts are merged and written once at the end. The number of shards
+   and the number of runtime threads are separate settings.
    Caveat: two checks are global today. The set of used transaction IDs and the
    "dispute belongs to the owning client" check both look across all clients.
    Per shard, a resend from the same client is still caught, because it lands
-   on the same worker, but an ID reused by a different client, or a dispute for
+   on the same task, but an ID reused by a different client, or a dispute for
    another client's transaction, would only be noticed if both clients happen
    to share a shard. Keeping those checks exact needs a shared structure (for
    example a set partitioned by transaction ID), or accepting the weaker
    guarantee and writing it down.
    Verification: for inputs that respect the specification's unique-ID rule, the
-   sharded output must equal the sequential output for several worker counts. Benchmarks will compare one and many workers, both in memory
-   and with a simulated per-transaction cost.
-3. **Beyond a toy**, described here, not built:
-   - Disputes that arrive before their transaction: park them in a pending
-     store with a TTL and apply them when the transaction arrives.
-   - Execution that calls out to databases and other services: asynchronous I/O
-     and pipelining per shard, since latency dominates.
-   - A durable, append-only event log, with balances rebuilt by replay.
-   - Idempotent handling of retries, giving exactly-once effects.
-   - Spilling the deposit map to an external store keyed by transaction ID.
-   - Transfers between clients, which touch two shards and need coordination.
-   - Many concurrent TCP streams: one reader per stream feeding the same shard
-     channels, with ordering guaranteed only within a stream.
+   sharded output must equal the sequential output for several shard counts,
+   including a batch size of 1 and a channel capacity of 1.
+3. **Beyond a toy**, described below, not built.
+
+### Beyond a toy: what real services change
+
+The sharded pipeline gives the right shape for scaling: state is partitioned by
+client, each client has a single writer, queues are bounded and tasks are
+cheap. Executing transactions against Redis, SQL or other services changes the
+following, in order of importance.
+
+1. **Separate the decision from its effect.** `Engine::process` changes the
+   in-memory state immediately. With a remote store, a failed or timed-out call
+   would leave memory ahead of the durable record. The usual fix is to make
+   `process` return an event, record the event durably, and only then apply it
+   to the state.
+2. **Head-of-line blocking.** One task per shard serves its clients one row at a
+   time, so a slow call for one client delays every client on that shard. More
+   shards help. Better is concurrency inside a shard: different clients in
+   flight, the same client strictly in order.
+3. **Durability and recovery.** State lives in memory today. A real deployment
+   rebuilds it by replaying an append-only log (for example one partition per
+   shard). Input offsets may only be committed after the rows are durably
+   applied, which needs an acknowledgement path from the shards back to the
+   reader.
+4. **Failures and idempotency.** Timeouts, retries with backoff, poison rows
+   and a dead-letter queue. Retries mean the same row can arrive twice, so
+   every effect must be idempotent.
+5. **Global checks move to the store.** Transaction ID uniqueness (decision D3)
+   becomes an atomic insert in the store, such as a unique key in SQL or
+   `SET NX` in Redis, with the shard-local set acting as a cache. This removes
+   the sharding caveat described above.
+6. **Measure with the real services.** A latency benchmark is only meaningful
+   once we know which services are called and where the time goes, so it is
+   not simulated here. Hot clients cap throughput at 1 / call latency, so the
+   benchmark must use skewed traffic.
+7. **Observability.** Per-shard queue depth, lag, rejection counts by reason
+   (exposed as metrics for alerting), and a correlation ID on every row.
+
+Other items stay: disputes that arrive before their transaction (a pending
+store with a TTL), spilling the deposit map to an external store, transfers
+between clients that span two shards, and many concurrent input streams (one
+reader per stream feeding the same shard channels, with ordering guaranteed
+only within a stream).
