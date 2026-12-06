@@ -1,6 +1,7 @@
 use thiserror::Error;
 
 use crate::account::AccountError;
+use crate::ids::IdError;
 
 /// Failures that stop a whole run, as opposed to per-row problems, which are
 /// reported as warnings and skipped.
@@ -16,4 +17,6 @@ pub enum AppError {
     InvalidHeader,
     #[error(transparent)]
     Account(#[from] AccountError),
+    #[error(transparent)]
+    Ids(#[from] IdError),
 }

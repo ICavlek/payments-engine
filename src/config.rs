@@ -11,6 +11,7 @@ const BATCH_SIZE: Bounds = Bounds {
     max: 1_000_000,
 };
 const CHANNEL_CAPACITY: Bounds = Bounds { min: 1, max: 1_024 };
+const CAPACITY_WARNING_PERCENT: Bounds = Bounds { min: 1, max: 94 };
 const TRACKED_TRANSACTIONS: Bounds = Bounds {
     min: 1,
     max: u32::MAX as u64,
@@ -23,6 +24,7 @@ const DEFAULT_CHANNEL_CAPACITY: usize = 64;
 const DEFAULT_MAX_TRACKED_TRANSACTIONS: u64 = 50_000_000;
 const DEFAULT_PREALLOCATE_TRACKED_TRANSACTIONS: u64 = DEFAULT_MAX_TRACKED_TRANSACTIONS;
 const DEFAULT_PREALLOCATE_MAPS_SIZE: u64 = 29_360_128;
+const DEFAULT_CAPACITY_WARNING_PERCENT: u8 = 80;
 
 #[derive(Debug, Clone, Copy)]
 struct Bounds {
@@ -72,6 +74,9 @@ pub struct Config {
     /// shard with the default 4 shards. A number just above a step costs as
     /// much as the next one.
     pub preallocate_maps_size: u64,
+    /// Share of `max_tracked_transactions` at which a warning is logged once.
+    /// A second, louder warning follows at 95%, so the maximum is 94.
+    pub capacity_warning_percent: u8,
 }
 
 impl Default for Config {
@@ -84,6 +89,7 @@ impl Default for Config {
             max_tracked_transactions: DEFAULT_MAX_TRACKED_TRANSACTIONS,
             preallocate_tracked_transactions: DEFAULT_PREALLOCATE_TRACKED_TRANSACTIONS,
             preallocate_maps_size: DEFAULT_PREALLOCATE_MAPS_SIZE,
+            capacity_warning_percent: DEFAULT_CAPACITY_WARNING_PERCENT,
         }
     }
 }
@@ -116,6 +122,9 @@ pub struct ConfigOverrides {
     /// Deposit records to reserve room for at startup, in total (0 turns it off)
     #[arg(long, env = "PAYMENTS_PREALLOCATE_MAPS_SIZE")]
     pub preallocate_maps_size: Option<u64>,
+    /// Percent of the tracked-transaction limit at which a warning is logged
+    #[arg(long, env = "PAYMENTS_CAPACITY_WARNING_PERCENT")]
+    pub capacity_warning_percent: Option<u8>,
 }
 
 impl ConfigOverrides {
@@ -133,6 +142,9 @@ impl ConfigOverrides {
                 .preallocate_tracked_transactions
                 .or(lower.preallocate_tracked_transactions),
             preallocate_maps_size: self.preallocate_maps_size.or(lower.preallocate_maps_size),
+            capacity_warning_percent: self
+                .capacity_warning_percent
+                .or(lower.capacity_warning_percent),
         }
     }
 
@@ -185,6 +197,9 @@ impl Config {
             preallocate_maps_size: overrides
                 .preallocate_maps_size
                 .unwrap_or(defaults.preallocate_maps_size),
+            capacity_warning_percent: overrides
+                .capacity_warning_percent
+                .unwrap_or(defaults.capacity_warning_percent),
         }
         .validate()
     }
@@ -218,6 +233,11 @@ impl Config {
             "preallocate_maps_size",
             self.preallocate_maps_size,
             up_to_the_limit,
+        )?;
+        check(
+            "capacity_warning_percent",
+            self.capacity_warning_percent as u64,
+            CAPACITY_WARNING_PERCENT,
         )?;
         Ok(self)
     }
@@ -288,6 +308,8 @@ mod tests {
             "70",
             "--preallocate-maps-size",
             "8",
+            "--capacity-warning-percent",
+            "50",
         ]);
 
         assert_eq!(
@@ -300,6 +322,7 @@ mod tests {
                 max_tracked_transactions: 600,
                 preallocate_tracked_transactions: 70,
                 preallocate_maps_size: 8,
+                capacity_warning_percent: 50,
             })
         );
     }
@@ -405,6 +428,7 @@ mod tests {
         assert_eq!(config.max_tracked_transactions, 50_000_000);
         assert_eq!(config.preallocate_tracked_transactions, 50_000_000);
         assert_eq!(config.preallocate_maps_size, 29_360_128);
+        assert_eq!(config.capacity_warning_percent, 80);
         assert_eq!(config.worker_threads, 4);
     }
 
@@ -418,6 +442,7 @@ mod tests {
             max_tracked_transactions: 1,
             preallocate_tracked_transactions: 0,
             preallocate_maps_size: 0,
+            capacity_warning_percent: 1,
         };
         let highest = Config {
             shards: 1_024,
@@ -427,6 +452,7 @@ mod tests {
             max_tracked_transactions: u32::MAX as u64,
             preallocate_tracked_transactions: u32::MAX as u64,
             preallocate_maps_size: u32::MAX as u64,
+            capacity_warning_percent: 94,
         };
 
         assert!(lowest.validate().is_ok());
@@ -497,6 +523,18 @@ mod tests {
 
         assert_eq!(per_shard, 7 * (1 << 20));
         assert_eq!(per_shard * 8 / 7, 1 << 23);
+    }
+
+    #[test]
+    fn the_warning_percent_must_leave_room_for_the_95_percent_warning() {
+        for percent in [0, 95, 100] {
+            let config = Config {
+                capacity_warning_percent: percent,
+                ..Config::default()
+            };
+
+            assert!(config.validate().is_err(), "{percent} should be rejected");
+        }
     }
 
     #[test]

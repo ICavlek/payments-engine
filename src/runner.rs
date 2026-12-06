@@ -2,9 +2,10 @@ use std::io::Read;
 
 use tracing::warn;
 
+use crate::config::Config;
 use crate::engine::Engine;
 use crate::error::AppError;
-use crate::ids::IdRegistry;
+use crate::ids::{IdError, IdRegistry};
 use crate::transaction::read_transactions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -15,10 +16,11 @@ pub struct Report {
 
 /// Streams CSV rows through a fresh engine. Every row that cannot be parsed,
 /// reuses a transaction ID or is rejected by the engine is logged as a warning
-/// and counted, never dropped silently.
-pub fn process_stream<R: Read>(input: R) -> Result<(Engine, Report), AppError> {
+/// and counted, never dropped silently. Running out of room for transaction
+/// IDs is different: it affects every later row, so it stops the run.
+pub fn process_stream<R: Read>(input: R, config: &Config) -> Result<(Engine, Report), AppError> {
     let mut engine = Engine::new();
-    let mut ids = IdRegistry::new();
+    let mut ids = IdRegistry::from_config(config)?;
     let mut report = Report::default();
 
     for (index, row) in read_transactions(input)?.enumerate() {
@@ -31,12 +33,16 @@ pub fn process_stream<R: Read>(input: R) -> Result<(Engine, Report), AppError> {
                 {
                     warn!(record, client, tx, %amount, "ignoring amount on a row that refers to an earlier transaction");
                 }
-                if transaction.kind.takes_amount()
-                    && let Err(error) = ids.admit(tx)
-                {
-                    report.skipped += 1;
-                    warn!(record, client, tx, %error, "transaction rejected");
-                    continue;
+                if transaction.kind.takes_amount() {
+                    match ids.admit(tx) {
+                        Ok(()) => {}
+                        Err(IdError::Duplicate) => {
+                            report.skipped += 1;
+                            warn!(record, client, tx, error = %IdError::Duplicate, "transaction rejected");
+                            continue;
+                        }
+                        Err(fatal) => return Err(fatal.into()),
+                    }
                 }
                 match engine.process(transaction) {
                     Ok(()) => report.processed += 1,
@@ -85,18 +91,34 @@ mod tests {
         }
     }
 
+    /// A small configuration, so tests do not reserve the default memory.
+    fn small(limit: u64) -> Config {
+        Config {
+            max_tracked_transactions: limit,
+            preallocate_tracked_transactions: 0,
+            preallocate_maps_size: 0,
+            ..Config::default()
+        }
+    }
+
     fn run(input: &str) -> (Engine, Report, String) {
+        let (outcome, logs) = run_with(input, &small(1_000));
+        let (engine, report) = outcome.unwrap();
+        (engine, report, logs)
+    }
+
+    fn run_with(input: &str, config: &Config) -> (Result<(Engine, Report), AppError>, String) {
         let captured = Captured::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(captured.clone())
             .with_ansi(false)
             .without_time()
             .finish();
-        let (engine, report) = tracing::subscriber::with_default(subscriber, || {
-            process_stream(input.as_bytes()).unwrap()
+        let outcome = tracing::subscriber::with_default(subscriber, || {
+            process_stream(input.as_bytes(), config)
         });
         let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
-        (engine, report, logs)
+        (outcome, logs)
     }
 
     #[test]
@@ -117,7 +139,7 @@ mod tests {
 
     #[test]
     fn fails_instead_of_losing_the_first_row_when_the_header_is_missing() {
-        let result = process_stream("deposit,1,1,1.0\n".as_bytes());
+        let result = process_stream("deposit,1,1,1.0\n".as_bytes(), &small(10));
 
         assert!(matches!(result, Err(AppError::InvalidHeader)));
     }
@@ -218,6 +240,96 @@ mod tests {
             }
         );
         assert_eq!(engine.accounts().count(), 1);
+    }
+
+    fn rows(count: u32) -> String {
+        let mut input = String::from("type,client,tx,amount\n");
+        for tx in 1..=count {
+            input.push_str(&format!("deposit,1,{tx},1.0\n"));
+        }
+        input
+    }
+
+    #[test]
+    fn running_out_of_room_for_ids_stops_the_run_with_no_result() {
+        let (outcome, _) = run_with(&rows(4), &small(3));
+
+        assert!(matches!(
+            outcome,
+            Err(AppError::Ids(IdError::CapacityExceeded { limit: 3 }))
+        ));
+    }
+
+    #[test]
+    fn a_run_that_exactly_fits_the_limit_succeeds() {
+        let (outcome, logs) = run_with(&rows(3), &small(3));
+
+        let (_, report) = outcome.unwrap();
+        assert_eq!(
+            report,
+            Report {
+                processed: 3,
+                skipped: 0
+            }
+        );
+        assert!(logs.contains("95%"));
+    }
+
+    #[test]
+    fn repeated_ids_do_not_count_against_the_limit() {
+        let input = "type,client,tx,amount\n\
+             deposit,1,1,1.0\n\
+             deposit,1,1,1.0\n\
+             deposit,1,1,1.0\n\
+             deposit,1,2,1.0\n";
+
+        let (outcome, _) = run_with(input, &small(2));
+
+        let (_, report) = outcome.unwrap();
+        assert_eq!(
+            report,
+            Report {
+                processed: 2,
+                skipped: 2
+            }
+        );
+    }
+
+    #[test]
+    fn warns_once_at_the_warning_level_and_once_at_95_percent() {
+        let (outcome, logs) = run_with(&rows(10), &small(10));
+
+        assert!(outcome.is_ok());
+        assert_eq!(logs.matches("reached the warning level").count(), 1);
+        assert_eq!(logs.matches("reached 95% of the limit").count(), 1);
+        assert!(logs.contains("WARN"));
+        assert!(logs.contains("ERROR"));
+        assert!(logs.contains("tracked=8 limit=10 percent=80"));
+        assert!(logs.contains("tracked=9 limit=10 percent=95"));
+    }
+
+    #[test]
+    fn stays_quiet_below_the_warning_level() {
+        let (outcome, logs) = run_with(&rows(7), &small(10));
+
+        assert!(outcome.is_ok());
+        assert!(!logs.contains("reached"));
+    }
+
+    #[test]
+    fn memory_that_cannot_be_reserved_fails_before_any_row_is_read() {
+        let config = Config {
+            max_tracked_transactions: u64::MAX,
+            preallocate_tracked_transactions: u64::MAX,
+            ..Config::default()
+        };
+
+        let (outcome, _) = run_with(&rows(1), &config);
+
+        assert!(matches!(
+            outcome,
+            Err(AppError::Ids(IdError::CannotReserve { .. }))
+        ));
     }
 
     #[test]

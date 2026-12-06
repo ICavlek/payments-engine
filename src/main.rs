@@ -37,7 +37,7 @@ fn main() -> Result<()> {
     });
     init_tracing();
     info!(?config, "configuration");
-    run(&cli.input)
+    run(&cli.input, &config)
 }
 
 /// Builds the configuration: defaults, then the file if one was named, then
@@ -61,10 +61,10 @@ fn init_tracing() {
         .init();
 }
 
-fn run(path: &Path) -> Result<()> {
+fn run(path: &Path, config: &Config) -> Result<()> {
     let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     let input = BufReader::new(file);
-    let (engine, report) = process_stream(input)?;
+    let (engine, report) = process_stream(input, config)?;
 
     write_accounts(io::stdout(), engine.accounts())?;
 

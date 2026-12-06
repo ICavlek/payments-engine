@@ -1,7 +1,8 @@
 use std::fs;
 use std::process::{Command, Output};
 
-const SETTINGS: [&str; 8] = [
+const SETTINGS: [&str; 9] = [
+    "PAYMENTS_CAPACITY_WARNING_PERCENT",
     "PAYMENTS_CONFIG",
     "PAYMENTS_SHARDS",
     "PAYMENTS_WORKER_THREADS",
@@ -399,4 +400,54 @@ fn an_out_of_range_value_in_the_file_stops_the_run() {
 
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr_of(&output).contains("shards must be between 1 and 1024, got 0"));
+}
+
+/// Arguments that keep the memory reservations within a tiny limit.
+const NO_RESERVATION: [&str; 4] = [
+    "--preallocate-tracked-transactions",
+    "0",
+    "--preallocate-maps-size",
+    "0",
+];
+
+#[test]
+fn running_out_of_room_for_ids_fails_loudly_with_no_output() {
+    let mut args = vec!["--max-tracked-transactions", "2"];
+    args.extend(NO_RESERVATION);
+
+    let output = run_with("basic.csv", &args, &[]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = stderr_of(&output);
+    assert!(stderr.contains("capacity exceeded"));
+    assert!(stderr.contains("max_tracked_transactions"));
+}
+
+#[test]
+fn filling_up_logs_a_warning_before_the_limit_is_reached() {
+    let mut args = vec![
+        "--max-tracked-transactions",
+        "5",
+        "--capacity-warning-percent",
+        "60",
+    ];
+    args.extend(NO_RESERVATION);
+
+    let output = run_with("basic.csv", &args, &[]);
+
+    let stderr = stderr_of(&output);
+    assert!(output.status.success());
+    assert!(stderr.contains("reached the warning level"));
+    assert!(stderr.contains("reached 95% of the limit"));
+}
+
+#[test]
+fn a_preallocation_above_the_limit_is_a_usage_error_naming_the_setting() {
+    let output = run_with("basic.csv", &["--max-tracked-transactions", "2"], &[]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr_of(&output).contains("preallocate_tracked_transactions must be between 0 and 2")
+    );
 }
