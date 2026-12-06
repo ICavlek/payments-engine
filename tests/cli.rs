@@ -135,6 +135,24 @@ fn repeated_transaction_ids_are_rejected_with_warnings() {
 }
 
 #[test]
+fn zero_amounts_are_rejected_and_create_no_account() {
+    let output = run("zero.csv");
+    let expected = fs::read_to_string("tests/data/zero.expected.csv").unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+
+    assert!(output.status.success());
+    assert_eq!(
+        sorted_lines(&String::from_utf8(output.stdout).unwrap()),
+        sorted_lines(&expected)
+    );
+    for record in [1, 3, 4] {
+        assert!(stderr.contains(&format!("record={record}")));
+    }
+    assert!(stderr.contains("amount must be greater than zero"));
+    assert!(stderr.contains("processed=2 skipped=3"));
+}
+
+#[test]
 fn bad_rows_are_warned_about_and_valid_rows_still_processed() {
     let output = run("bad_rows.csv");
     let stdout = String::from_utf8(output.stdout).unwrap();

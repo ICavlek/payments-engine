@@ -10,6 +10,8 @@ use crate::transaction::{Transaction, TransactionKind, TxId};
 pub enum EngineError {
     #[error("transaction has no amount")]
     MissingAmount,
+    #[error("amount must be greater than zero")]
+    ZeroAmount,
     #[error("account is locked")]
     AccountLocked,
     #[error("transaction id is already in use")]
@@ -72,7 +74,7 @@ impl Engine {
     }
 
     fn deposit(&mut self, transaction: &Transaction) -> Result<(), EngineError> {
-        let amount = transaction.amount.ok_or(EngineError::MissingAmount)?;
+        let amount = positive_amount(transaction)?;
         self.ensure_new(transaction.tx)?;
         self.account_mut(transaction.client).deposit(amount)?;
         self.seen.insert(transaction.tx);
@@ -88,7 +90,7 @@ impl Engine {
     }
 
     fn withdraw(&mut self, transaction: &Transaction) -> Result<(), EngineError> {
-        let amount = transaction.amount.ok_or(EngineError::MissingAmount)?;
+        let amount = positive_amount(transaction)?;
         self.ensure_new(transaction.tx)?;
         self.accounts
             .get_mut(&transaction.client)
@@ -156,6 +158,15 @@ impl Engine {
 
     fn account_mut(&mut self, client: ClientId) -> &mut Account {
         self.accounts.entry(client).or_default()
+    }
+}
+
+/// The amount of a deposit or withdrawal, which must be present and above zero.
+fn positive_amount(transaction: &Transaction) -> Result<Amount, EngineError> {
+    match transaction.amount {
+        None => Err(EngineError::MissingAmount),
+        Some(amount) if amount == Amount::ZERO => Err(EngineError::ZeroAmount),
+        Some(amount) => Ok(amount),
     }
 }
 
@@ -259,6 +270,47 @@ mod tests {
 
         assert_eq!(result, Err(EngineError::Account(AccountError::Overflow)));
         assert_eq!(account(&engine, 1).total(), Ok(amount(max)));
+    }
+
+    #[test]
+    fn zero_deposit_is_rejected_and_creates_no_account() {
+        let mut engine = Engine::new();
+
+        let result = engine.process(tx(TransactionKind::Deposit, 1, 1, Some("0.0")));
+
+        assert_eq!(result, Err(EngineError::ZeroAmount));
+        assert_eq!(engine.accounts().count(), 0);
+    }
+
+    #[test]
+    fn zero_withdrawal_is_rejected_for_known_and_unknown_clients() {
+        let mut engine = engine_with_deposit(1, 1, "10");
+
+        assert_eq!(
+            engine.process(tx(TransactionKind::Withdrawal, 1, 2, Some("0"))),
+            Err(EngineError::ZeroAmount)
+        );
+        assert_eq!(
+            engine.process(tx(TransactionKind::Withdrawal, 9, 3, Some("0"))),
+            Err(EngineError::ZeroAmount)
+        );
+        assert_eq!(balance(&engine, 1), (amount("10"), amount("10")));
+        assert_eq!(engine.accounts().count(), 1);
+    }
+
+    #[test]
+    fn rejected_zero_amount_does_not_use_up_its_id() {
+        let mut engine = Engine::new();
+        assert_eq!(
+            engine.process(tx(TransactionKind::Deposit, 1, 1, Some("0"))),
+            Err(EngineError::ZeroAmount)
+        );
+
+        engine
+            .process(tx(TransactionKind::Deposit, 1, 1, Some("5")))
+            .unwrap();
+
+        assert_eq!(balance(&engine, 1), (amount("5"), amount("5")));
     }
 
     #[test]

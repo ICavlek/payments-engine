@@ -82,6 +82,9 @@ check for overflow and insufficient funds.
 
 - Amounts have at most four decimals. A value with more is rejected, not
   rounded, because silently changing money is worse than skipping a row.
+- The amount of a deposit or withdrawal must be greater than zero. A zero
+  amount is rejected with a warning, so an empty row can never create an
+  account.
 - The largest representable amount is about 922,337,203,685,477.5807 (the
   limit of an `i64` in 1/10,000 units). A deposit that would overflow
   `available` or the account's `total` is rejected with a warning, so every
