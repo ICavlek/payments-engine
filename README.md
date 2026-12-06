@@ -22,7 +22,8 @@ Work in progress, built in small commits.
 | Dispute | done |
 | Resolve | done |
 | Chargeback (locks the account) | done |
-| Locked-account rules, duplicate IDs across deposits and withdrawals | planned |
+| Locked account rejects deposits and withdrawals | done |
+| Duplicate IDs across deposits and withdrawals | planned |
 | `--workers`, `--batch-size`, `--channel-capacity` (see [Configuration](#configuration-planned)) | planned |
 | Benchmarks, single vs. multi-threaded (see [Benchmarks](#benchmarks-planned)) | planned |
 
@@ -112,7 +113,11 @@ Dispute assumptions:
 - A deposit that reuses an existing deposit transaction ID is rejected with a
   warning. Checking IDs across withdrawals as well is planned.
 
-Still planned: a locked account accepts no further transactions.
+- A locked account rejects new deposits and withdrawals with a warning and
+  changes nothing. The spec only says the account is frozen, so this is an
+  interpretation: a freeze that still lets money move would mean nothing.
+- Disputes, resolves and chargebacks on a locked account's other deposits are
+  still accepted, so that its remaining history can be settled.
 
 ## Testing
 

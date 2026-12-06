@@ -83,6 +83,23 @@ fn chargeback_removes_funds_locks_the_account_and_invalid_ones_are_warned_about(
 }
 
 #[test]
+fn locked_account_rejects_deposits_and_withdrawals_with_warnings() {
+    let output = run("locked.csv");
+    let expected = fs::read_to_string("tests/data/locked.expected.csv").unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+
+    assert!(output.status.success());
+    assert_eq!(
+        sorted_lines(&String::from_utf8(output.stdout).unwrap()),
+        sorted_lines(&expected)
+    );
+    assert!(stderr.contains("record=5 client=1 tx=3"));
+    assert!(stderr.contains("record=6 client=1 tx=4"));
+    assert!(stderr.contains("account is locked"));
+    assert!(stderr.contains("processed=5 skipped=2"));
+}
+
+#[test]
 fn bad_rows_are_warned_about_and_valid_rows_still_processed() {
     let output = run("bad_rows.csv");
     let stdout = String::from_utf8(output.stdout).unwrap();

@@ -10,6 +10,8 @@ use crate::transaction::{Transaction, TransactionKind, TxId};
 pub enum EngineError {
     #[error("transaction has no amount")]
     MissingAmount,
+    #[error("account is locked")]
+    AccountLocked,
     #[error("transaction id is already in use")]
     DuplicateTransaction,
     #[error("referenced transaction does not exist")]
@@ -70,6 +72,7 @@ impl Engine {
 
     fn deposit(&mut self, transaction: &Transaction) -> Result<(), EngineError> {
         let amount = transaction.amount.ok_or(EngineError::MissingAmount)?;
+        self.ensure_unlocked(transaction.client)?;
         if self.deposits.contains_key(&transaction.tx) {
             return Err(EngineError::DuplicateTransaction);
         }
@@ -87,6 +90,7 @@ impl Engine {
 
     fn withdraw(&mut self, transaction: &Transaction) -> Result<(), EngineError> {
         let amount = transaction.amount.ok_or(EngineError::MissingAmount)?;
+        self.ensure_unlocked(transaction.client)?;
         self.account_mut(transaction.client).withdraw(amount)?;
         Ok(())
     }
@@ -133,6 +137,13 @@ impl Engine {
             .chargeback(record.amount)?;
         record.state = DepositState::ChargedBack;
         Ok(())
+    }
+
+    fn ensure_unlocked(&self, client: ClientId) -> Result<(), EngineError> {
+        match self.accounts.get(&client) {
+            Some(account) if account.is_locked() => Err(EngineError::AccountLocked),
+            _ => Ok(()),
+        }
     }
 
     fn account_mut(&mut self, client: ClientId) -> &mut Account {
@@ -560,5 +571,72 @@ mod tests {
             Err(EngineError::AlreadyChargedBack)
         );
         assert_eq!(account(&engine, 1), before);
+    }
+
+    fn locked_engine() -> Engine {
+        let mut engine = engine_with_deposit(1, 1, "10");
+        engine
+            .process(tx(TransactionKind::Deposit, 1, 2, Some("5")))
+            .unwrap();
+        engine
+            .process(tx(TransactionKind::Dispute, 1, 1, None))
+            .unwrap();
+        engine
+            .process(tx(TransactionKind::Chargeback, 1, 1, None))
+            .unwrap();
+        engine
+    }
+
+    #[test]
+    fn locked_account_rejects_deposits_and_changes_nothing() {
+        let mut engine = locked_engine();
+        let before = account(&engine, 1);
+
+        let result = engine.process(tx(TransactionKind::Deposit, 1, 3, Some("2")));
+
+        assert_eq!(result, Err(EngineError::AccountLocked));
+        assert_eq!(account(&engine, 1), before);
+    }
+
+    #[test]
+    fn locked_account_rejects_withdrawals_and_changes_nothing() {
+        let mut engine = locked_engine();
+        let before = account(&engine, 1);
+
+        let result = engine.process(tx(TransactionKind::Withdrawal, 1, 3, Some("1")));
+
+        assert_eq!(result, Err(EngineError::AccountLocked));
+        assert_eq!(account(&engine, 1), before);
+    }
+
+    #[test]
+    fn locking_one_account_does_not_affect_other_clients() {
+        let mut engine = locked_engine();
+
+        engine
+            .process(tx(TransactionKind::Deposit, 2, 3, Some("2")))
+            .unwrap();
+        engine
+            .process(tx(TransactionKind::Withdrawal, 2, 4, Some("1")))
+            .unwrap();
+
+        assert_eq!(balance(&engine, 2), (amount("1"), amount("1")));
+        assert!(!account(&engine, 2).is_locked());
+    }
+
+    #[test]
+    fn locked_account_can_still_settle_its_other_deposits() {
+        let mut engine = locked_engine();
+
+        engine
+            .process(tx(TransactionKind::Dispute, 1, 2, None))
+            .unwrap();
+        assert_eq!(account(&engine, 1).held(), amount("5"));
+
+        engine
+            .process(tx(TransactionKind::Resolve, 1, 2, None))
+            .unwrap();
+        assert_eq!(account(&engine, 1).held(), Amount::ZERO);
+        assert!(account(&engine, 1).is_locked());
     }
 }
