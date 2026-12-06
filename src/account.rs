@@ -216,6 +216,27 @@ mod tests {
     }
 
     #[test]
+    fn hold_that_would_underflow_available_is_rejected() {
+        let max = amount("922337203685477.5807");
+        let very_negative = Amount::ZERO.checked_sub(max).unwrap();
+        let mut account = Account::with_balances(very_negative, Amount::ZERO);
+        let before = account;
+
+        assert_eq!(account.hold(amount("0.0002")), Err(AccountError::Overflow));
+        assert_eq!(account, before);
+    }
+
+    #[test]
+    fn hold_that_would_overflow_held_is_rejected() {
+        let max = amount("922337203685477.5807");
+        let mut account = Account::with_balances(amount("5"), max);
+        let before = account;
+
+        assert_eq!(account.hold(amount("0.0001")), Err(AccountError::Overflow));
+        assert_eq!(account, before);
+    }
+
+    #[test]
     fn deposit_that_would_overflow_total_is_rejected() {
         let max = amount("922337203685477.5807");
         let mut account = Account::default();
