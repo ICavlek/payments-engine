@@ -368,6 +368,17 @@ mod tests {
     }
 
     #[test]
+    fn dispute_uses_the_deposit_amount_not_the_row_amount() {
+        let mut engine = engine_with_deposit(1, 1, "10");
+
+        engine
+            .process(tx(TransactionKind::Dispute, 1, 1, Some("99")))
+            .unwrap();
+
+        assert_eq!(account(&engine, 1).held(), amount("10"));
+    }
+
+    #[test]
     fn dispute_of_unknown_transaction_is_rejected_and_changes_nothing() {
         let mut engine = engine_with_deposit(1, 1, "10");
 

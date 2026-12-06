@@ -23,6 +23,11 @@ pub fn process_stream<R: Read>(input: R) -> (Engine, Report) {
         match row {
             Ok(transaction) => {
                 let (client, tx) = (transaction.client, transaction.tx);
+                if let Some(amount) = transaction.amount
+                    && !transaction.kind.takes_amount()
+                {
+                    warn!(record, client, tx, %amount, "ignoring amount on a row that refers to an earlier transaction");
+                }
                 match engine.process(transaction) {
                     Ok(()) => report.processed += 1,
                     Err(error) => {
@@ -97,6 +102,25 @@ mod tests {
         );
         assert_eq!(engine.accounts().count(), 2);
         assert!(logs.is_empty());
+    }
+
+    #[test]
+    fn warns_about_an_amount_on_a_dispute_row_but_still_applies_it() {
+        let (engine, report, logs) = run("type,client,tx,amount\n\
+             deposit,1,1,10.0\n\
+             dispute,1,1,99.0\n");
+
+        assert_eq!(
+            report,
+            Report {
+                processed: 2,
+                skipped: 0
+            }
+        );
+        assert!(logs.contains("ignoring amount"));
+        assert!(logs.contains("record=2 client=1 tx=1 amount=99.0000"));
+        let (_, account) = engine.accounts().next().unwrap();
+        assert_eq!(account.held().to_string(), "10.0000");
     }
 
     #[test]

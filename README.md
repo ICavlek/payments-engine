@@ -85,6 +85,9 @@ check for overflow and insufficient funds.
 - The amount of a deposit or withdrawal must be greater than zero. A zero
   amount is rejected with a warning, so an empty row can never create an
   account.
+- Dispute, resolve and chargeback rows refer to an earlier deposit and carry
+  no amount. If one has an amount anyway, it is ignored with a warning, and the
+  row is applied to the deposit's own amount.
 - The largest representable amount is about 922,337,203,685,477.5807 (the
   limit of an `i64` in 1/10,000 units). A deposit that would overflow
   `available` or the account's `total` is rejected with a warning, so every

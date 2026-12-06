@@ -153,6 +153,23 @@ fn zero_amounts_are_rejected_and_create_no_account() {
 }
 
 #[test]
+fn amount_on_a_dispute_style_row_is_ignored_with_a_warning() {
+    let output = run("amount_on_dispute.csv");
+    let expected = fs::read_to_string("tests/data/amount_on_dispute.expected.csv").unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+
+    assert!(output.status.success());
+    assert_eq!(
+        sorted_lines(&String::from_utf8(output.stdout).unwrap()),
+        sorted_lines(&expected)
+    );
+    assert!(stderr.contains("record=2 client=1 tx=1 amount=99.0000"));
+    assert!(stderr.contains("record=3 client=1 tx=1 amount=5.0000"));
+    assert!(stderr.contains("ignoring amount"));
+    assert!(stderr.contains("processed=3 skipped=0"));
+}
+
+#[test]
 fn bad_rows_are_warned_about_and_valid_rows_still_processed() {
     let output = run("bad_rows.csv");
     let stdout = String::from_utf8(output.stdout).unwrap();
