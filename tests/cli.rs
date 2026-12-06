@@ -1,7 +1,8 @@
 use std::fs;
 use std::process::{Command, Output};
 
-const SETTINGS: [&str; 7] = [
+const SETTINGS: [&str; 8] = [
+    "PAYMENTS_CONFIG",
     "PAYMENTS_SHARDS",
     "PAYMENTS_WORKER_THREADS",
     "PAYMENTS_BATCH_SIZE",
@@ -320,4 +321,82 @@ fn a_setting_that_is_not_a_number_stops_the_run() {
 
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn settings_can_come_from_a_toml_file() {
+    let output = run_with(
+        "basic.csv",
+        &["--config", "tests/data/config_valid.toml"],
+        &[],
+    );
+
+    let stderr = stderr_of(&output);
+    assert!(output.status.success());
+    assert!(stderr.contains("shards: 2"));
+    assert!(stderr.contains("batch_size: 100"));
+    assert!(stderr.contains("worker_threads: 4"));
+}
+
+#[test]
+fn the_file_path_can_come_from_the_environment() {
+    let output = run_with(
+        "basic.csv",
+        &[],
+        &[("PAYMENTS_CONFIG", "tests/data/config_valid.toml")],
+    );
+
+    assert!(output.status.success());
+    assert!(stderr_of(&output).contains("shards: 2"));
+}
+
+#[test]
+fn environment_and_flags_win_over_the_file() {
+    let from_environment = run_with(
+        "basic.csv",
+        &["--config", "tests/data/config_valid.toml"],
+        &[("PAYMENTS_SHARDS", "8")],
+    );
+    let from_flag = run_with(
+        "basic.csv",
+        &["--config", "tests/data/config_valid.toml", "--shards", "16"],
+        &[("PAYMENTS_SHARDS", "8")],
+    );
+
+    assert!(stderr_of(&from_environment).contains("shards: 8"));
+    assert!(stderr_of(&from_flag).contains("shards: 16"));
+}
+
+#[test]
+fn an_unknown_key_in_the_file_stops_the_run() {
+    let output = run_with(
+        "basic.csv",
+        &["--config", "tests/data/config_unknown_key.toml"],
+        &[],
+    );
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(stderr_of(&output).contains("unknown field `shard`"));
+}
+
+#[test]
+fn a_missing_file_stops_the_run_instead_of_using_defaults() {
+    let output = run_with("basic.csv", &["--config", "tests/data/nope.toml"], &[]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(stderr_of(&output).contains("nope.toml"));
+}
+
+#[test]
+fn an_out_of_range_value_in_the_file_stops_the_run() {
+    let output = run_with(
+        "basic.csv",
+        &["--config", "tests/data/config_out_of_range.toml"],
+        &[],
+    );
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr_of(&output).contains("shards must be between 1 and 1024, got 0"));
 }

@@ -19,21 +19,35 @@ struct Cli {
     /// CSV file with the transactions to process
     input: PathBuf,
 
+    /// TOML file with settings. Flags and environment variables win over it;
+    /// without this option no file is read
+    #[arg(long, env = "PAYMENTS_CONFIG")]
+    config: Option<PathBuf>,
+
     #[command(flatten)]
-    config: ConfigOverrides,
+    settings: ConfigOverrides,
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let config = match Config::from_overrides(&cli.config) {
-        Ok(config) => config,
-        Err(error) => Cli::command()
+    let config = load_config(&cli).unwrap_or_else(|error| {
+        Cli::command()
             .error(ErrorKind::ValueValidation, error)
-            .exit(),
-    };
+            .exit()
+    });
     init_tracing();
     info!(?config, "configuration");
     run(&cli.input)
+}
+
+/// Builds the configuration: defaults, then the file if one was named, then
+/// environment variables, then flags.
+fn load_config(cli: &Cli) -> Result<Config, Box<dyn std::error::Error>> {
+    let file = match &cli.config {
+        Some(path) => ConfigOverrides::from_file(path)?,
+        None => ConfigOverrides::default(),
+    };
+    Ok(Config::from_overrides(&cli.settings.clone().over(file))?)
 }
 
 /// Logs go to stderr so that stdout carries only the CSV output. Verbosity

@@ -1,4 +1,7 @@
+use std::path::{Path, PathBuf};
+
 use clap::Args;
+use serde::Deserialize;
 use thiserror::Error;
 
 const SHARDS: Bounds = Bounds { min: 1, max: 1_024 };
@@ -85,10 +88,12 @@ impl Default for Config {
     }
 }
 
-/// Settings given on the command line or in the environment. Every field is
-/// optional: what is not given keeps its default. A flag wins over the
-/// environment variable.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
+/// Settings given on the command line, in the environment or in a file. Every
+/// field is optional: what is not given keeps its default. A flag wins over
+/// the environment variable, which wins over the file. In a file, a key that is
+/// not a setting is an error, so a typo cannot go unnoticed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ConfigOverrides {
     /// Partitions of clients, each with its own engine and channel
     #[arg(long, env = "PAYMENTS_SHARDS")]
@@ -111,6 +116,52 @@ pub struct ConfigOverrides {
     /// Deposit records to reserve room for at startup, in total (0 turns it off)
     #[arg(long, env = "PAYMENTS_PREALLOCATE_MAPS_SIZE")]
     pub preallocate_maps_size: Option<u64>,
+}
+
+impl ConfigOverrides {
+    /// Keeps the settings given here and takes the rest from `lower`.
+    pub fn over(self, lower: ConfigOverrides) -> ConfigOverrides {
+        ConfigOverrides {
+            shards: self.shards.or(lower.shards),
+            worker_threads: self.worker_threads.or(lower.worker_threads),
+            batch_size: self.batch_size.or(lower.batch_size),
+            channel_capacity: self.channel_capacity.or(lower.channel_capacity),
+            max_tracked_transactions: self
+                .max_tracked_transactions
+                .or(lower.max_tracked_transactions),
+            preallocate_tracked_transactions: self
+                .preallocate_tracked_transactions
+                .or(lower.preallocate_tracked_transactions),
+            preallocate_maps_size: self.preallocate_maps_size.or(lower.preallocate_maps_size),
+        }
+    }
+
+    /// Reads the settings from a TOML file. The file was asked for, so a
+    /// missing or invalid one is an error and never falls back to defaults.
+    pub fn from_file(path: &Path) -> Result<Self, ConfigFileError> {
+        let text = std::fs::read_to_string(path).map_err(|source| ConfigFileError::Read {
+            path: path.to_owned(),
+            source,
+        })?;
+        toml::from_str(&text).map_err(|source| ConfigFileError::Parse {
+            path: path.to_owned(),
+            source,
+        })
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum ConfigFileError {
+    #[error("cannot read the configuration file {}: {source}", path.display())]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("invalid configuration file {}:\n{source}", path.display())]
+    Parse {
+        path: PathBuf,
+        source: toml::de::Error,
+    },
 }
 
 impl Config {
@@ -266,6 +317,68 @@ mod tests {
                 max: 1_024,
             })
         );
+    }
+
+    fn from_file(name: &str) -> Result<ConfigOverrides, ConfigFileError> {
+        ConfigOverrides::from_file(&Path::new("tests/data").join(name))
+    }
+
+    #[test]
+    fn reads_settings_from_a_toml_file() {
+        let overrides = from_file("config_valid.toml").unwrap();
+
+        assert_eq!(
+            overrides,
+            ConfigOverrides {
+                shards: Some(2),
+                batch_size: Some(100),
+                channel_capacity: Some(8),
+                ..ConfigOverrides::default()
+            }
+        );
+    }
+
+    #[test]
+    fn an_unknown_key_in_the_file_is_an_error() {
+        let error = from_file("config_unknown_key.toml").unwrap_err();
+
+        assert!(matches!(error, ConfigFileError::Parse { .. }));
+        assert!(error.to_string().contains("unknown field `shard`"));
+        assert!(error.to_string().contains("config_unknown_key.toml"));
+    }
+
+    #[test]
+    fn a_file_that_is_not_toml_is_an_error() {
+        let error = from_file("config_not_toml.toml").unwrap_err();
+
+        assert!(matches!(error, ConfigFileError::Parse { .. }));
+    }
+
+    #[test]
+    fn a_missing_file_is_an_error_naming_the_path() {
+        let error = from_file("no_such_file.toml").unwrap_err();
+
+        assert!(matches!(error, ConfigFileError::Read { .. }));
+        assert!(error.to_string().contains("no_such_file.toml"));
+    }
+
+    #[test]
+    fn values_from_a_file_are_validated_like_any_other() {
+        let overrides = from_file("config_out_of_range.toml").unwrap();
+
+        assert!(Config::from_overrides(&overrides).is_err());
+    }
+
+    #[test]
+    fn given_settings_win_over_the_file_and_the_file_wins_over_defaults() {
+        let file = from_file("config_valid.toml").unwrap();
+        let given = parse(&["--shards", "8"]);
+
+        let config = Config::from_overrides(&given.over(file)).unwrap();
+
+        assert_eq!(config.shards, 8);
+        assert_eq!(config.batch_size, 100);
+        assert_eq!(config.worker_threads, Config::default().worker_threads);
     }
 
     #[test]
