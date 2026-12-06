@@ -48,20 +48,35 @@ transactions.csv --> reader --> engine --> writer --> stdout (accounts CSV)
                         +----------+--> stderr (warnings and summary)
 ```
 
-- **`Amount`** (`src/amount.rs`): money is an integer count of 1/10,000 units
+```
+src/
+  domain/    Amount, Account, Transaction: plain values, no dependencies
+  input/     reader (CSV to transactions) and the ID registry
+  engine.rs  the rules, one account per client
+  output.rs  accounts to CSV
+  runner.rs  wires input, engine and output together
+  config.rs  settings and their validation
+  error.rs   AppError
+  main.rs    command line, logging, startup
+```
+
+Dependencies point one way: `domain` depends on nothing in the crate, `input`,
+`engine` and `output` depend on `domain`, and `runner` ties them together.
+
+- **`Amount`** (`src/domain/amount.rs`): money is an integer count of 1/10,000 units
   in an `i64`. No floating point is used anywhere. Parsing accepts up to four
   decimals and rejects negatives, junk and overflow. Arithmetic is checked.
-- **`Account`** (`src/account.rs`): holds `available`, `held` and `locked`.
+- **`Account`** (`src/domain/account.rs`): holds `available`, `held` and `locked`.
   `total` is derived, so it cannot drift from `available + held`. Operations
   that fail leave the account unchanged.
 - **`Engine`** (`src/engine.rs`): one `Account` per client, created by the
   first successful deposit. It also remembers every deposit (client, amount and
   whether it is disputed) so later disputes can find it. `process` returns a
   typed `EngineError` for every rejected transaction.
-- **ID registry** (`src/ids.rs`): remembers the ID of every deposit and
+- **ID registry** (`src/input/ids.rs`): remembers the ID of every deposit and
   withdrawal and rejects a repeat. It sits next to the reader, which sees every
   row once, in file order, so the check is exact.
-- **Reader** (`src/transaction.rs`): streams one CSV record at a time, so
+- **Reader** (`src/input/reader.rs`): streams one CSV record at a time, so
   memory does not depend on the input size.
 - **Runner** (`src/runner.rs`): connects the reader to the engine, logs a
   warning for every skipped row and returns processed and skipped counts.
