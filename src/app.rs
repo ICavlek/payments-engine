@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use payments_engine::config::Config;
 use payments_engine::output::write_accounts;
-use payments_engine::runner::process_stream;
+use payments_engine::pipeline::process_stream;
 use tracing::info;
 
 use crate::cli::Cli;
