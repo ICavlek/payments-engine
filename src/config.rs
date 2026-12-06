@@ -16,6 +16,8 @@ const DEFAULT_SHARDS: usize = 4;
 const DEFAULT_BATCH_SIZE: usize = 4_096;
 const DEFAULT_CHANNEL_CAPACITY: usize = 4;
 const DEFAULT_MAX_TRACKED_TRANSACTIONS: u64 = 50_000_000;
+const DEFAULT_PREALLOCATE_TRACKED_TRANSACTIONS: u64 = DEFAULT_MAX_TRACKED_TRANSACTIONS;
+const DEFAULT_PREALLOCATE_MAPS_SIZE: u64 = 29_360_128;
 
 #[derive(Debug, Clone, Copy)]
 struct Bounds {
@@ -48,6 +50,18 @@ pub struct Config {
     pub channel_capacity: usize,
     /// Most deposits and transaction IDs the engines may remember in total.
     pub max_tracked_transactions: u64,
+    /// Transaction IDs to reserve room for at startup, so the set of used IDs
+    /// never has to double (which briefly needs both the old and the new
+    /// table). `0` turns it off. Reserving the whole limit means the memory is
+    /// either available at startup or the run fails there, not hours later.
+    pub preallocate_tracked_transactions: u64,
+    /// Deposit records to reserve room for at startup, in total, split evenly
+    /// between the shards. `0` turns it off. A hash table doubles in steps, so
+    /// the default is the largest size that still fits a power-of-two table:
+    /// 29,360,128 = 7/8 of 2^25 slots, which is 7,340,032 (7/8 of 2^23) per
+    /// shard with the default 4 shards. A number just above a step costs as
+    /// much as the next one.
+    pub preallocate_maps_size: u64,
 }
 
 impl Default for Config {
@@ -59,6 +73,8 @@ impl Default for Config {
             batch_size: DEFAULT_BATCH_SIZE,
             channel_capacity: DEFAULT_CHANNEL_CAPACITY,
             max_tracked_transactions: DEFAULT_MAX_TRACKED_TRANSACTIONS,
+            preallocate_tracked_transactions: DEFAULT_PREALLOCATE_TRACKED_TRANSACTIONS,
+            preallocate_maps_size: DEFAULT_PREALLOCATE_MAPS_SIZE,
         }
     }
 }
@@ -79,6 +95,20 @@ impl Config {
             "max_tracked_transactions",
             self.max_tracked_transactions,
             TRACKED_TRANSACTIONS,
+        )?;
+        let up_to_the_limit = Bounds {
+            min: 0,
+            max: self.max_tracked_transactions,
+        };
+        check(
+            "preallocate_tracked_transactions",
+            self.preallocate_tracked_transactions,
+            up_to_the_limit,
+        )?;
+        check(
+            "preallocate_maps_size",
+            self.preallocate_maps_size,
+            up_to_the_limit,
         )?;
         Ok(self)
     }
@@ -116,6 +146,8 @@ mod tests {
         assert_eq!(config.batch_size, 4_096);
         assert_eq!(config.channel_capacity, 4);
         assert_eq!(config.max_tracked_transactions, 50_000_000);
+        assert_eq!(config.preallocate_tracked_transactions, 50_000_000);
+        assert_eq!(config.preallocate_maps_size, 29_360_128);
         assert!(config.worker_threads >= 1);
     }
 
@@ -127,6 +159,8 @@ mod tests {
             batch_size: 1,
             channel_capacity: 1,
             max_tracked_transactions: 1,
+            preallocate_tracked_transactions: 0,
+            preallocate_maps_size: 0,
         };
         let highest = Config {
             shards: 1_024,
@@ -134,6 +168,8 @@ mod tests {
             batch_size: 1_000_000,
             channel_capacity: 1_024,
             max_tracked_transactions: u32::MAX as u64,
+            preallocate_tracked_transactions: u32::MAX as u64,
+            preallocate_maps_size: u32::MAX as u64,
         };
 
         assert!(lowest.validate().is_ok());
@@ -165,6 +201,45 @@ mod tests {
                 other => panic!("{name}: expected an out-of-range error, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn preallocation_can_be_turned_off_with_zero() {
+        let config = Config {
+            preallocate_tracked_transactions: 0,
+            preallocate_maps_size: 0,
+            ..Config::default()
+        };
+
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn preallocation_cannot_exceed_the_tracked_transaction_limit() {
+        let config = Config {
+            max_tracked_transactions: 1_000,
+            preallocate_tracked_transactions: 1_000,
+            preallocate_maps_size: 1_001,
+            ..Config::default()
+        };
+
+        assert_eq!(
+            config.validate(),
+            Err(ConfigError::OutOfRange {
+                setting: "preallocate_maps_size",
+                value: 1_001,
+                min: 0,
+                max: 1_000,
+            })
+        );
+    }
+
+    #[test]
+    fn default_maps_size_is_a_whole_table_step_for_four_shards() {
+        let per_shard = Config::default().preallocate_maps_size / 4;
+
+        assert_eq!(per_shard, 7 * (1 << 20));
+        assert_eq!(per_shard * 8 / 7, 1 << 23);
     }
 
     #[test]
