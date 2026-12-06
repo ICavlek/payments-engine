@@ -141,7 +141,7 @@ mod tests {
         assert!(logs.contains("WARN"));
         assert!(logs.contains("row could not be parsed record=1"));
         assert!(logs.contains("transaction rejected record=2 client=1 tx=2"));
-        assert!(logs.contains("insufficient available funds"));
+        assert!(logs.contains("client has no account"));
         assert!(!logs.contains("record=3"));
     }
 }

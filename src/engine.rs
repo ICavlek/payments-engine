@@ -12,6 +12,8 @@ pub enum EngineError {
     MissingAmount,
     #[error("amount must be greater than zero")]
     ZeroAmount,
+    #[error("client has no account")]
+    UnknownClient,
     #[error("account is locked")]
     AccountLocked,
     #[error("transaction id is already in use")]
@@ -94,7 +96,7 @@ impl Engine {
         self.ensure_new(transaction.tx)?;
         self.accounts
             .get_mut(&transaction.client)
-            .ok_or(AccountError::InsufficientFunds)?
+            .ok_or(EngineError::UnknownClient)?
             .withdraw(amount)?;
         self.seen.insert(transaction.tx);
         Ok(())
@@ -251,10 +253,7 @@ mod tests {
 
         let result = engine.process(tx(TransactionKind::Withdrawal, 7, 1, Some("5")));
 
-        assert_eq!(
-            result,
-            Err(EngineError::Account(AccountError::InsufficientFunds))
-        );
+        assert_eq!(result, Err(EngineError::UnknownClient));
         assert_eq!(engine.accounts().count(), 0);
     }
 

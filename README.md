@@ -162,7 +162,7 @@ confirms it. The full reasoning is in [Assumptions](#assumptions).
 | D2 | Dispute names a withdrawal | "A transaction" | Only deposits can be disputed | A disputed withdrawal is ignored | Provider | open |
 | D3 | Repeated transaction ID | "Globally unique" | The repeat is rejected, even across deposits and withdrawals | A valid row that reuses an ID is lost | Provider | open |
 | D4 | Zero amount | Silent | Rejected, so it creates no account | A zero row the provider expects to count is skipped | Provider | open |
-| D5 | Withdrawal for an unknown client | "Create a new record" | Rejected, and no account is created | An empty row is missing from the output | Consumer | open |
+| D5 | Withdrawal for an unknown client | "Create a new record" | Rejected as "client has no account", and no account is created. A withdrawal takes money out of an account that does not exist, which usually means the feed is incomplete or out of order | An empty row is missing from the output | Consumer | open |
 | D6 | Dispute after a partial withdrawal | Silent | The full deposit is held, so `available` may go negative | Balances differ from the consumer's model | Consumer (accounting) | open |
 | D7 | Dispute after a resolve | Silent | Allowed again | A second dispute is applied where it may not be wanted | Provider | open |
 | D8 | Amount on a dispute, resolve or chargeback row | "Does not specify an amount" | Ignored with a warning; the deposit's amount is used | The provider meant a partial amount that is not applied | Provider | open |
