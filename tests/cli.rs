@@ -67,7 +67,6 @@ fn dispute_holds_funds_and_rejected_disputes_are_warned_about() {
         sorted_lines(&expected)
     );
     assert!(stderr.contains("record=5 client=2 tx=2"));
-    assert!(stderr.contains("belongs to another client"));
     assert!(stderr.contains("record=6 client=1 tx=99"));
     assert!(stderr.contains("does not exist"));
     assert!(stderr.contains("processed=4 skipped=2"));
@@ -87,7 +86,6 @@ fn resolve_releases_funds_and_invalid_resolves_are_warned_about() {
     assert!(stderr.contains("record=6 client=1 tx=1"));
     assert!(stderr.contains("not under dispute"));
     assert!(stderr.contains("record=7 client=2 tx=1"));
-    assert!(stderr.contains("belongs to another client"));
     assert!(stderr.contains("record=8 client=1 tx=99"));
     assert!(stderr.contains("processed=5 skipped=3"));
 }
@@ -451,4 +449,28 @@ fn a_preallocation_above_the_limit_is_a_usage_error_naming_the_setting() {
     assert!(
         stderr_of(&output).contains("preallocate_tracked_transactions must be between 0 and 2")
     );
+}
+
+#[test]
+fn with_one_shard_a_dispute_for_another_clients_transaction_says_so() {
+    let output = run_with("dispute.csv", &["--shards", "1"], &[]);
+
+    let stderr = stderr_of(&output);
+    assert!(output.status.success());
+    assert!(stderr.contains("record=5 client=2 tx=2"));
+    assert!(stderr.contains("belongs to another client"));
+}
+
+#[test]
+fn with_several_shards_the_same_dispute_is_rejected_without_changing_the_accounts() {
+    let output = run_with("dispute.csv", &["--shards", "4"], &[]);
+    let expected = fs::read_to_string("tests/data/dispute.expected.csv").unwrap();
+    let stderr = stderr_of(&output);
+
+    assert!(output.status.success());
+    assert_eq!(
+        sorted_lines(&String::from_utf8(output.stdout).unwrap()),
+        sorted_lines(&expected)
+    );
+    assert!(stderr.contains("record=5 client=2 tx=2"));
 }

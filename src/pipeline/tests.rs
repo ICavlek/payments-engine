@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use tracing_subscriber::fmt::MakeWriter;
 
 use super::*;
-use crate::domain::{Transaction, TransactionKind};
+use crate::domain::{Account, Transaction, TransactionKind};
 use crate::engine::EngineError;
 
 #[derive(Clone, Default)]
@@ -60,7 +60,7 @@ fn run(input: &str) -> (Engine, Report, String) {
 }
 
 fn run_with(input: &str, config: &Config) -> (Result<(Engine, Report), AppError>, String) {
-    capture(|| process_stream(input.as_bytes(), config))
+    capture(|| process_sequential(input.as_bytes(), config))
 }
 
 #[test]
@@ -80,7 +80,7 @@ fn counts_processed_rows_without_warnings() {
 
 #[test]
 fn fails_instead_of_losing_the_first_row_when_the_header_is_missing() {
-    let result = process_stream("deposit,1,1,1.0\n".as_bytes(), &small(10));
+    let result = process_sequential("deposit,1,1,1.0\n".as_bytes(), &small(10));
 
     assert!(matches!(result, Err(AppError::InvalidHeader)));
 }
@@ -426,4 +426,133 @@ fn reports_add_up() {
             skipped: 3
         }
     );
+}
+
+fn sequential_accounts(input: &str) -> (Vec<(u16, Account)>, Report) {
+    let (engine, report) = process_sequential(input.as_bytes(), &small(1_000)).unwrap();
+    let mut accounts: Vec<_> = engine.into_accounts().collect();
+    accounts.sort_by_key(|&(client, _)| client);
+    (accounts, report)
+}
+
+fn sharded_config(shards: usize, batch_size: usize) -> Config {
+    Config {
+        shards,
+        batch_size,
+        channel_capacity: 2,
+        ..small(1_000)
+    }
+}
+
+const MIXED: &str = "type,client,tx,amount\n\
+    deposit,1,1,10.0\n\
+    deposit,2,2,20.0\n\
+    deposit,3,3,30.0\n\
+    withdrawal,1,4,4.0\n\
+    dispute,2,2\n\
+    dispute,3,3\n\
+    resolve,3,3\n\
+    chargeback,2,2\n\
+    deposit,2,5,1.0\n\
+    dispute,1,1\n\
+    dispute,2,3\n\
+    withdrawal,9,6,1.0\n\
+    deposit,4,7,0.0\n\
+    deposit,3,3,5.0\n\
+    bogus,1,8,1.0\n\
+    deposit,5,9,2.5\n\
+    withdrawal,5,10,100.0\n";
+
+#[tokio::test]
+async fn the_sharded_run_gives_the_same_accounts_and_counts_as_the_plain_loop() {
+    let (expected_accounts, expected_report) = sequential_accounts(MIXED);
+
+    for shards in [1, 2, 3, 4, 8] {
+        for batch_size in [1, 2, 100] {
+            let outcome = process_stream(MIXED.as_bytes(), &sharded_config(shards, batch_size))
+                .await
+                .unwrap();
+
+            assert_eq!(
+                outcome.accounts, expected_accounts,
+                "{shards} shards, batch {batch_size}"
+            );
+            assert_eq!(
+                outcome.report, expected_report,
+                "{shards} shards, batch {batch_size}"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_sharded_run_matches_on_several_threads_too() {
+    let (expected_accounts, expected_report) = sequential_accounts(MIXED);
+
+    let outcome = process_stream(MIXED.as_bytes(), &sharded_config(4, 2))
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.accounts, expected_accounts);
+    assert_eq!(outcome.report, expected_report);
+}
+
+#[tokio::test]
+async fn the_accounts_come_back_sorted_by_client() {
+    let outcome = process_stream(MIXED.as_bytes(), &sharded_config(4, 2))
+        .await
+        .unwrap();
+
+    let clients: Vec<u16> = outcome.accounts.iter().map(|&(client, _)| client).collect();
+    let mut sorted = clients.clone();
+    sorted.sort();
+    assert_eq!(clients, sorted);
+}
+
+#[tokio::test]
+async fn an_empty_input_gives_no_accounts() {
+    let outcome = process_stream("type,client,tx,amount\n".as_bytes(), &sharded_config(4, 2))
+        .await
+        .unwrap();
+
+    assert!(outcome.accounts.is_empty());
+    assert_eq!(outcome.report, Report::default());
+}
+
+#[tokio::test]
+async fn a_missing_header_fails_the_sharded_run() {
+    let outcome = process_stream("deposit,1,1,1.0\n".as_bytes(), &sharded_config(4, 2)).await;
+
+    assert!(matches!(outcome, Err(AppError::InvalidHeader)));
+}
+
+#[tokio::test]
+async fn running_out_of_room_for_ids_fails_the_sharded_run_with_no_accounts() {
+    let config = Config {
+        max_tracked_transactions: 2,
+        ..sharded_config(4, 2)
+    };
+
+    let outcome = process_stream(MIXED.as_bytes(), &config).await;
+
+    assert!(matches!(
+        outcome,
+        Err(AppError::Ids(IdError::CapacityExceeded { limit: 2 }))
+    ));
+}
+
+#[tokio::test]
+async fn engine_memory_that_cannot_be_reserved_fails_the_sharded_run_at_startup() {
+    let config = Config {
+        shards: 1,
+        preallocate_maps_size: u64::MAX,
+        ..sharded_config(1, 2)
+    };
+
+    let outcome = process_stream(MIXED.as_bytes(), &config).await;
+
+    assert!(matches!(
+        outcome,
+        Err(AppError::Engine(EngineError::CannotReserve { .. }))
+    ));
 }
