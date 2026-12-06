@@ -4,6 +4,7 @@ use tracing::warn;
 
 use crate::engine::Engine;
 use crate::error::AppError;
+use crate::ids::IdRegistry;
 use crate::transaction::read_transactions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -12,11 +13,12 @@ pub struct Report {
     pub skipped: u64,
 }
 
-/// Streams CSV rows through a fresh engine. Every row that cannot be parsed
-/// or is rejected by the engine is logged as a warning and counted, never
-/// dropped silently.
+/// Streams CSV rows through a fresh engine. Every row that cannot be parsed,
+/// reuses a transaction ID or is rejected by the engine is logged as a warning
+/// and counted, never dropped silently.
 pub fn process_stream<R: Read>(input: R) -> Result<(Engine, Report), AppError> {
     let mut engine = Engine::new();
+    let mut ids = IdRegistry::new();
     let mut report = Report::default();
 
     for (index, row) in read_transactions(input)?.enumerate() {
@@ -28,6 +30,13 @@ pub fn process_stream<R: Read>(input: R) -> Result<(Engine, Report), AppError> {
                     && !transaction.kind.takes_amount()
                 {
                     warn!(record, client, tx, %amount, "ignoring amount on a row that refers to an earlier transaction");
+                }
+                if transaction.kind.takes_amount()
+                    && let Err(error) = ids.admit(tx)
+                {
+                    report.skipped += 1;
+                    warn!(record, client, tx, %error, "transaction rejected");
+                    continue;
                 }
                 match engine.process(transaction) {
                     Ok(()) => report.processed += 1,
@@ -111,6 +120,121 @@ mod tests {
         let result = process_stream("deposit,1,1,1.0\n".as_bytes());
 
         assert!(matches!(result, Err(AppError::InvalidHeader)));
+    }
+
+    fn available(engine: &Engine, client: u16) -> String {
+        let (_, account) = engine
+            .accounts()
+            .find(|&(id, _)| id == client)
+            .expect("account exists");
+        account.available().to_string()
+    }
+
+    #[test]
+    fn a_repeated_withdrawal_is_rejected_and_not_debited_twice() {
+        let (engine, report, logs) = run("type,client,tx,amount\n\
+             deposit,1,1,10.0\n\
+             withdrawal,1,2,4.0\n\
+             withdrawal,1,2,4.0\n");
+
+        assert_eq!(
+            report,
+            Report {
+                processed: 2,
+                skipped: 1
+            }
+        );
+        assert_eq!(available(&engine, 1), "6.0000");
+        assert!(logs.contains("record=3 client=1 tx=2"));
+        assert!(logs.contains("transaction id is already in use"));
+    }
+
+    #[test]
+    fn an_id_cannot_be_reused_across_deposits_and_withdrawals() {
+        let (engine, report, _) = run("type,client,tx,amount\n\
+             deposit,1,1,10.0\n\
+             withdrawal,1,1,1.0\n\
+             withdrawal,1,2,4.0\n\
+             deposit,2,2,1.0\n");
+
+        assert_eq!(
+            report,
+            Report {
+                processed: 2,
+                skipped: 2
+            }
+        );
+        assert_eq!(available(&engine, 1), "6.0000");
+        assert_eq!(engine.accounts().count(), 1);
+    }
+
+    #[test]
+    fn a_rejected_row_still_uses_up_its_id() {
+        let (engine, report, _) = run("type,client,tx,amount\n\
+             deposit,1,1,1.0\n\
+             withdrawal,1,2,5.0\n\
+             deposit,1,3,10.0\n\
+             withdrawal,1,2,5.0\n");
+
+        assert_eq!(
+            report,
+            Report {
+                processed: 2,
+                skipped: 2
+            }
+        );
+        assert_eq!(available(&engine, 1), "11.0000");
+    }
+
+    #[test]
+    fn a_zero_amount_row_uses_up_its_id_too() {
+        let (engine, report, _) = run("type,client,tx,amount\n\
+             deposit,1,1,0.0\n\
+             deposit,1,1,5.0\n");
+
+        assert_eq!(
+            report,
+            Report {
+                processed: 0,
+                skipped: 2
+            }
+        );
+        assert_eq!(engine.accounts().count(), 0);
+    }
+
+    #[test]
+    fn the_id_of_a_charged_back_deposit_cannot_be_reused_by_another_client() {
+        let (engine, report, _) = run("type,client,tx,amount\n\
+             deposit,1,1,10.0\n\
+             dispute,1,1\n\
+             chargeback,1,1\n\
+             deposit,2,1,1.0\n");
+
+        assert_eq!(
+            report,
+            Report {
+                processed: 3,
+                skipped: 1
+            }
+        );
+        assert_eq!(engine.accounts().count(), 1);
+    }
+
+    #[test]
+    fn dispute_style_rows_do_not_use_up_ids() {
+        let (_, report, _) = run("type,client,tx,amount\n\
+             deposit,1,1,10.0\n\
+             dispute,1,1\n\
+             resolve,1,1\n\
+             dispute,1,1\n");
+
+        assert_eq!(
+            report,
+            Report {
+                processed: 4,
+                skipped: 0
+            }
+        );
     }
 
     #[test]

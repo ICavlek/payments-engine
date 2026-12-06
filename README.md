@@ -56,9 +56,11 @@ transactions.csv --> reader --> engine --> writer --> stdout (accounts CSV)
   that fail leave the account unchanged.
 - **`Engine`** (`src/engine.rs`): one `Account` per client, created by the
   first successful deposit. It also remembers every deposit (client, amount and
-  whether it is disputed) so later disputes can find it, and the ID of every
-  accepted deposit or withdrawal to reject repeats. `process` returns a typed
-  `EngineError` for every rejected transaction.
+  whether it is disputed) so later disputes can find it. `process` returns a
+  typed `EngineError` for every rejected transaction.
+- **ID registry** (`src/ids.rs`): remembers the ID of every deposit and
+  withdrawal and rejects a repeat. It sits next to the reader, which sees every
+  row once, in file order, so the check is exact.
 - **Reader** (`src/transaction.rs`): streams one CSV record at a time, so
   memory does not depend on the input size.
 - **Runner** (`src/runner.rs`): connects the reader to the engine, logs a
@@ -107,8 +109,9 @@ most likely to matter are listed again in
 - Type names are lowercase, as in the specification. Rows are assumed to be in
   chronological order.
 - Transaction IDs are unique across deposits and withdrawals. A repeated ID is
-  rejected, which protects against a partner resending a row. A rejected row
-  does not use up its ID.
+  rejected, which protects against a partner resending a row. The first
+  appearance of an ID consumes it, even if that row is itself rejected, because
+  the specification says IDs are globally unique, so any second use is wrong.
 
 **Deposit and withdrawal**
 - A deposit adds to `available` and `total` and is remembered so it can be
@@ -150,7 +153,7 @@ partner who sends us the CSV; **Consumer** is whoever reads our output
 |----|--------------------------|---------------|-----|--------|
 | D1 | Locked account: every later row is rejected | Rows the consumer expects are skipped | Consumer (risk) | open |
 | D2 | Dispute names a withdrawal: rejected, only deposits can be disputed | A disputed withdrawal is ignored | Provider | open |
-| D3 | Repeated transaction ID: rejected, even across deposits and withdrawals | A valid row that reuses an ID is lost | Provider | open |
+| D3 | Repeated transaction ID: rejected, even across deposits and withdrawals, and the first use consumes the ID | A valid row that reuses an ID is lost | Provider | open |
 | D4 | Zero amount: rejected, creates no account | A zero row the provider counts is skipped | Provider | open |
 | D5 | Withdrawal for an unknown client: rejected, no account created (the spec says "create a new record") | An empty row is missing from the output | Consumer | open |
 | D6 | Dispute after a partial withdrawal: full deposit held, `available` may go negative | Balances differ from the consumer's model | Consumer (accounting) | open |
@@ -189,8 +192,7 @@ cargo fmt --check
 - **Memory.** Streaming keeps the input out of memory, and only the accounts
   are held. The account map is bounded by the number of clients, at most
   65,536. The engine also stores every deposit so a dispute can find it by
-  transaction ID, and a set of every accepted transaction ID to detect
-  repeats. Both grow with the number of transactions, up to the `u32` ID space
+  transaction ID, and a set of every transaction ID seen to detect repeats. Both grow with the number of transactions, up to the `u32` ID space
   (a few bytes per ID plus hash-table overhead), and cannot be capped without
   breaking disputes or duplicate detection.
 - **Single-threaded.** Rows are processed one at a time, in file order. This is
@@ -287,14 +289,12 @@ phases:
    rows one at a time. Rows of one client always reach the same task in file
    order. Accounts are merged and written once at the end. The number of shards
    and the number of runtime threads are separate settings.
-   Caveat: two checks are global today. The set of used transaction IDs and the
-   "dispute belongs to the owning client" check both look across all clients.
-   Per shard, a resend from the same client is still caught, because it lands
-   on the same task, but an ID reused by a different client, or a dispute for
-   another client's transaction, would only be noticed if both clients happen
-   to share a shard. Keeping those checks exact needs a shared structure (for
-   example a set partitioned by transaction ID), or accepting the weaker
-   guarantee and writing it down.
+   Transaction ID uniqueness is checked once, in the reader, in file order, so
+   it stays exact for any number of shards. One check is still tied to the
+   shard: a dispute naming another client's transaction goes to its own client's
+   shard and is rejected as an unknown transaction, instead of "belongs to
+   another client". The accounts are the same, and only the warning text
+   differs.
    Verification: for inputs that respect the specification's unique-ID rule, the
    sharded output must equal the sequential output for several shard counts,
    including a batch size of 1 and a channel capacity of 1.
@@ -326,8 +326,8 @@ following, in order of importance.
    every effect must be idempotent.
 5. **Global checks move to the store.** Transaction ID uniqueness (decision D3)
    becomes an atomic insert in the store, such as a unique key in SQL or
-   `SET NX` in Redis, with the shard-local set acting as a cache. This removes
-   the sharding caveat described above.
+   `SET NX` in Redis, with the in-process registry acting as a cache. It also
+   works with several readers, which the in-process registry cannot do alone.
 6. **Measure with the real services.** A latency benchmark is only meaningful
    once we know which services are called and where the time goes, so it is
    not simulated here. Hot clients cap throughput at 1 / call latency, so the

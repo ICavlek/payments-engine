@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use thiserror::Error;
 
@@ -48,9 +48,6 @@ struct DepositRecord {
 pub struct Engine {
     accounts: HashMap<ClientId, Account>,
     deposits: HashMap<TxId, DepositRecord>,
-    /// IDs of every accepted deposit and withdrawal, so a repeated row is
-    /// rejected instead of being applied twice.
-    seen: HashSet<TxId>,
 }
 
 impl Engine {
@@ -77,9 +74,10 @@ impl Engine {
 
     fn deposit(&mut self, transaction: &Transaction) -> Result<(), EngineError> {
         let amount = positive_amount(transaction)?;
-        self.ensure_new(transaction.tx)?;
+        if self.deposits.contains_key(&transaction.tx) {
+            return Err(EngineError::DuplicateTransaction);
+        }
         self.account_mut(transaction.client).deposit(amount)?;
-        self.seen.insert(transaction.tx);
         self.deposits.insert(
             transaction.tx,
             DepositRecord {
@@ -93,12 +91,10 @@ impl Engine {
 
     fn withdraw(&mut self, transaction: &Transaction) -> Result<(), EngineError> {
         let amount = positive_amount(transaction)?;
-        self.ensure_new(transaction.tx)?;
         self.accounts
             .get_mut(&transaction.client)
             .ok_or(EngineError::UnknownClient)?
             .withdraw(amount)?;
-        self.seen.insert(transaction.tx);
         Ok(())
     }
 
@@ -141,13 +137,6 @@ impl Engine {
             .or_default()
             .chargeback(record.amount)?;
         self.deposits.remove(&transaction.tx);
-        Ok(())
-    }
-
-    fn ensure_new(&self, tx: TxId) -> Result<(), EngineError> {
-        if self.seen.contains(&tx) {
-            return Err(EngineError::DuplicateTransaction);
-        }
         Ok(())
     }
 
@@ -298,21 +287,6 @@ mod tests {
     }
 
     #[test]
-    fn rejected_zero_amount_does_not_use_up_its_id() {
-        let mut engine = Engine::new();
-        assert_eq!(
-            engine.process(tx(TransactionKind::Deposit, 1, 1, Some("0"))),
-            Err(EngineError::ZeroAmount)
-        );
-
-        engine
-            .process(tx(TransactionKind::Deposit, 1, 1, Some("5")))
-            .unwrap();
-
-        assert_eq!(balance(&engine, 1), (amount("5"), amount("5")));
-    }
-
-    #[test]
     fn creates_account_on_first_mention_in_any_order() {
         let mut engine = Engine::new();
         engine
@@ -439,73 +413,6 @@ mod tests {
 
         assert_eq!(result, Err(EngineError::UnknownTransaction));
         assert_eq!(account(&engine, 1).held(), Amount::ZERO);
-    }
-
-    #[test]
-    fn repeated_withdrawal_is_rejected_and_not_debited_twice() {
-        let mut engine = engine_with_deposit(1, 1, "10");
-        engine
-            .process(tx(TransactionKind::Withdrawal, 1, 2, Some("4")))
-            .unwrap();
-
-        let result = engine.process(tx(TransactionKind::Withdrawal, 1, 2, Some("4")));
-
-        assert_eq!(result, Err(EngineError::DuplicateTransaction));
-        assert_eq!(balance(&engine, 1), (amount("6"), amount("6")));
-    }
-
-    #[test]
-    fn withdrawal_cannot_reuse_a_deposit_id() {
-        let mut engine = engine_with_deposit(1, 1, "10");
-
-        let result = engine.process(tx(TransactionKind::Withdrawal, 1, 1, Some("1")));
-
-        assert_eq!(result, Err(EngineError::DuplicateTransaction));
-        assert_eq!(balance(&engine, 1), (amount("10"), amount("10")));
-    }
-
-    #[test]
-    fn deposit_cannot_reuse_a_withdrawal_id() {
-        let mut engine = engine_with_deposit(1, 1, "10");
-        engine
-            .process(tx(TransactionKind::Withdrawal, 1, 2, Some("4")))
-            .unwrap();
-
-        let result = engine.process(tx(TransactionKind::Deposit, 2, 2, Some("1")));
-
-        assert_eq!(result, Err(EngineError::DuplicateTransaction));
-        assert_eq!(engine.accounts().count(), 1);
-    }
-
-    #[test]
-    fn rejected_withdrawal_does_not_use_up_its_id() {
-        let mut engine = engine_with_deposit(1, 1, "1");
-        assert_eq!(
-            engine.process(tx(TransactionKind::Withdrawal, 1, 2, Some("5"))),
-            Err(EngineError::Account(AccountError::InsufficientFunds))
-        );
-
-        engine
-            .process(tx(TransactionKind::Deposit, 1, 3, Some("10")))
-            .unwrap();
-        engine
-            .process(tx(TransactionKind::Withdrawal, 1, 2, Some("5")))
-            .unwrap();
-
-        assert_eq!(balance(&engine, 1), (amount("6"), amount("6")));
-    }
-
-    #[test]
-    fn id_of_a_charged_back_deposit_cannot_be_reused() {
-        let mut engine = disputed_engine();
-        engine
-            .process(tx(TransactionKind::Chargeback, 1, 1, None))
-            .unwrap();
-
-        let result = engine.process(tx(TransactionKind::Deposit, 2, 1, Some("1")));
-
-        assert_eq!(result, Err(EngineError::DuplicateTransaction));
-        assert_eq!(engine.accounts().count(), 1);
     }
 
     #[test]
