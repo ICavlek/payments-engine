@@ -92,6 +92,10 @@ check for overflow and insufficient funds.
   limit of an `i64` in 1/10,000 units). A deposit that would overflow
   `available` or the account's `total` is rejected with a warning, so every
   account can always be written to the output.
+- A deposit or withdrawal without an amount, or with a negative amount, is
+  rejected with a warning.
+- Transaction type names are lowercase, as in the specification. Any other
+  spelling is an unknown type and the row is skipped with a warning.
 - Transactions appear in chronological order in the file.
 - A client's account is created by the first successful deposit. A rejected
   row, such as a withdrawal for an unknown client, creates nothing.
@@ -128,6 +132,48 @@ Dispute assumptions:
   is frozen, so this is an interpretation: a freeze means nothing moves until
   someone intervenes from outside. Funds that were under dispute on another
   deposit at the moment of the chargeback therefore stay held.
+
+## Open decisions to confirm
+
+The specification leaves these points open. Each one is a choice we made, and
+each could change the output. A decision stays **open** until the right side
+confirms it. The full reasoning is in [Assumptions](#assumptions).
+
+- **Provider**: whoever sends us the CSV (the payment partner).
+- **Consumer**: whoever reads our output (accounting, risk, the next service).
+
+| ID | Situation | Spec says | Our decision | Impact if wrong | Confirm with | Status |
+|----|-----------|-----------|--------------|-----------------|--------------|--------|
+| D1 | Row for a locked account | "Frozen" only | Every later row is rejected with a warning | Rows the consumer expects to apply are skipped | Consumer (risk) | open |
+| D2 | Dispute names a withdrawal | "A transaction" | Only deposits can be disputed | A disputed withdrawal is ignored | Provider | open |
+| D3 | Repeated transaction ID | "Globally unique" | The repeat is rejected, even across deposits and withdrawals | A valid row that reuses an ID is lost | Provider | open |
+| D4 | Zero amount | Silent | Rejected, so it creates no account | A zero row the provider expects to count is skipped | Provider | open |
+| D5 | Withdrawal for an unknown client | "Create a new record" | Rejected, and no account is created | An empty row is missing from the output | Consumer | open |
+| D6 | Dispute after a partial withdrawal | Silent | The full deposit is held, so `available` may go negative | Balances differ from the consumer's model | Consumer (accounting) | open |
+| D7 | Dispute after a resolve | Silent | Allowed again | A second dispute is applied where it may not be wanted | Provider | open |
+| D8 | Amount on a dispute, resolve or chargeback row | "Does not specify an amount" | Ignored with a warning; the deposit's amount is used | The provider meant a partial amount that is not applied | Provider | open |
+| D9 | More than four decimals | "Up to four" | Rejected, not rounded | A row the provider considers valid is skipped | Provider | open |
+| D10 | Balance beyond the `i64` range (about 922 trillion) | Silent | The deposit is rejected with a warning | A very large deposit is refused | Consumer | open |
+| D11 | Row that cannot be parsed | Assumed valid | Warned, counted and skipped; the run continues and exits 0 | Operators miss a failing run if they only check the exit code | Consumer (operations) | open |
+
+Each decision is covered by a test, so changing one means changing the test too:
+
+| ID | Tests |
+|----|-------|
+| D1 | `engine::locked_account_rejects_every_kind_of_transaction`, CLI `locked_account_rejects_every_transaction_with_warnings` |
+| D2 | `engine::withdrawals_cannot_be_disputed` |
+| D3 | `engine::withdrawal_cannot_reuse_a_deposit_id`, `engine::deposit_cannot_reuse_a_withdrawal_id`, CLI `repeated_transaction_ids_are_rejected_with_warnings` |
+| D4 | `engine::zero_deposit_is_rejected_and_creates_no_account`, CLI `zero_amounts_are_rejected_and_create_no_account` |
+| D5 | `engine::withdrawal_for_an_unknown_client_is_rejected_and_creates_no_account` |
+| D6 | `engine::dispute_after_partial_withdrawal_makes_available_negative` |
+| D7 | `engine::deposit_can_be_disputed_again_after_a_resolve` |
+| D8 | `engine::dispute_uses_the_deposit_amount_not_the_row_amount`, CLI `amount_on_a_dispute_style_row_is_ignored_with_a_warning` |
+| D9 | `amount::rejects_more_than_four_decimals` |
+| D10 | `account::deposit_that_would_overflow_total_is_rejected`, CLI `deposit_that_would_overflow_the_total_is_rejected_and_the_report_is_complete` |
+| D11 | `runner::warns_about_unparsable_and_rejected_rows_and_continues`, CLI `bad_rows_are_warned_about_and_valid_rows_still_processed` |
+
+When a decision is confirmed, change its status to `confirmed (who, date)`. If
+it changes, update the code, the test and this table together.
 
 ## Testing
 
