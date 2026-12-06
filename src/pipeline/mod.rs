@@ -10,8 +10,10 @@ use crate::input::{IdError, IdRegistry, read_transactions};
 #[cfg(test)]
 mod capture;
 mod report;
+mod shard;
 
 pub use report::{Report, apply};
+pub use shard::{Batch, Item, run_shard, shard_of};
 
 /// Streams CSV rows through a fresh engine. Every row that cannot be parsed,
 /// reuses a transaction ID or is rejected by the engine is logged as a warning
