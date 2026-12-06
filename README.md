@@ -47,24 +47,39 @@ client,available,held,total,locked
 
 ## Design
 
+```
+transactions.csv --> reader --> engine --> writer --> stdout (accounts CSV)
+                        |          |
+                        +----------+--> stderr (warnings and summary)
+```
+
 - **`Amount`** (`src/amount.rs`): money is an integer count of 1/10,000 units
   in an `i64`. No floating point is used anywhere. Parsing accepts up to four
   decimals and rejects negatives, junk and overflow. Arithmetic is checked.
 - **`Account`** (`src/account.rs`): holds `available`, `held` and `locked`.
   `total` is derived, so it cannot drift from `available + held`. Operations
   that fail leave the account unchanged.
-- **`Engine`** (`src/engine.rs`): one `Account` per client, created on first
-  mention. `process` returns a typed `EngineError` for every rejected
-  transaction.
+- **`Engine`** (`src/engine.rs`): one `Account` per client, created by the
+  first successful deposit. It also remembers every deposit (client, amount and
+  whether it is disputed) so later disputes can find it, and the ID of every
+  accepted deposit or withdrawal to reject repeats. `process` returns a typed
+  `EngineError` for every rejected transaction.
 - **Reader** (`src/transaction.rs`): streams one CSV record at a time, so
   memory does not depend on the input size.
 - **Runner** (`src/runner.rs`): connects the reader to the engine, logs a
   warning for every skipped row and returns processed and skipped counts.
 - **Output** (`src/output.rs`): writes the accounts as CSV to any `Write`.
+- **`main`** (`src/main.rs`): parses the command line (`clap`), starts logging
+  (`tracing`) and wires the pieces together. `src/error.rs` holds `AppError`.
 
-Types carry the invariants: `Amount` cannot be negative, `ClientId` is a
-`u16`, and the engine and the account only change state through methods that
-check for overflow and insufficient funds.
+Types carry the invariants. `Amount` is a fixed-point number whose parser
+rejects negative input (a balance can still go negative after a dispute, see
+below), `ClientId` and `TxId` are `u16` and `u32`, and the engine and the
+account only change state through methods that check for overflow and
+insufficient funds and leave everything unchanged when they fail.
+
+Dependencies are common crates: `csv` and `serde` for input, `thiserror` and
+`anyhow` for errors, `clap` for arguments and `tracing` for logging.
 
 ### Errors and logging
 
@@ -101,7 +116,7 @@ check for overflow and insufficient funds.
   row, such as a withdrawal for an unknown client, creates nothing.
 - A skipped row never affects any account.
 
-Dispute assumptions:
+Dispute and account-state assumptions:
 
 - Only deposits can be disputed. Withdrawals are not remembered, so a dispute
   that names one is rejected as an unknown transaction.
@@ -126,7 +141,6 @@ Dispute assumptions:
   reuses the ID of an accepted deposit or withdrawal is rejected with a
   warning. This protects against a partner resending a row, which would
   otherwise debit a client twice. A rejected row does not use up its ID.
-
 - A locked account is frozen: every later row for it, whatever its type, is
   rejected with a warning and changes nothing. The spec only says the account
   is frozen, so this is an interpretation: a freeze means nothing moves until
@@ -187,8 +201,11 @@ cargo fmt --check
   engine behaviour, the CSV reader, the output writer and the runner,
   including that warnings are emitted.
 - Integration tests in `tests/cli.rs` run the real binary against sample files
-  in `tests/data/`: the example from the specification, a file with bad rows,
-  a missing argument, an unreadable file and `--help`.
+  in `tests/data/`, each with its expected output where there is one: the
+  example from the specification, bad rows, and one file per rule (dispute,
+  resolve, chargeback, locked account, repeated IDs, zero amounts, amount on a
+  dispute row, overflow). They also cover a missing argument, an extra
+  argument, an unreadable file and `--help`.
 
 ## Limits
 
@@ -255,7 +272,8 @@ Two scenarios will be measured and reported as they come out:
 ## Scaling: where this goes next
 
 The engine owns all of its state and touches one client per transaction, so it
-can be sharded without changes. The plan, in phases:
+can be sharded by client with one caveat, described below. The plan, in
+phases:
 
 1. **Sequential engine** (this phase). Correctness first.
 2. **Sharded engine.** One reader parses rows and buffers them per shard
@@ -263,8 +281,16 @@ can be sharded without changes. The plan, in phases:
    flat) to N workers, each owning a plain `Engine` and its own maps, so no
    locks or concurrent maps are needed. Rows of one client always reach the
    same worker, in file order. Accounts are merged and written once at the end.
-   Verification: the sharded output must equal the sequential output for several
-   worker counts. Benchmarks will compare one and many workers, both in memory
+   Caveat: two checks are global today. The set of used transaction IDs and the
+   "dispute belongs to the owning client" check both look across all clients.
+   Per shard, a resend from the same client is still caught, because it lands
+   on the same worker, but an ID reused by a different client, or a dispute for
+   another client's transaction, would only be noticed if both clients happen
+   to share a shard. Keeping those checks exact needs a shared structure (for
+   example a set partitioned by transaction ID), or accepting the weaker
+   guarantee and writing it down.
+   Verification: for inputs that respect the specification's unique-ID rule, the
+   sharded output must equal the sequential output for several worker counts. Benchmarks will compare one and many workers, both in memory
    and with a simulated per-transaction cost.
 3. **Beyond a toy**, described here, not built:
    - Disputes that arrive before their transaction: park them in a pending
