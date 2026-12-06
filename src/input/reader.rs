@@ -1,38 +1,7 @@
 use std::io::Read;
 
-use serde::Deserialize;
-
-use crate::domain::{Amount, ClientId};
+use crate::domain::transaction::Transaction;
 use crate::error::AppError;
-
-pub type TxId = u32;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TransactionKind {
-    Deposit,
-    Withdrawal,
-    Dispute,
-    Resolve,
-    Chargeback,
-}
-
-impl TransactionKind {
-    /// Deposits and withdrawals carry an amount; the other kinds refer to an
-    /// earlier transaction by ID and do not.
-    pub fn takes_amount(self) -> bool {
-        matches!(self, Self::Deposit | Self::Withdrawal)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct Transaction {
-    #[serde(rename = "type")]
-    pub kind: TransactionKind,
-    pub client: ClientId,
-    pub tx: TxId,
-    pub amount: Option<Amount>,
-}
 
 const COLUMNS: [&str; 4] = ["type", "client", "tx", "amount"];
 
@@ -64,6 +33,8 @@ pub fn read_transactions<R: Read>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::Amount;
+    use crate::domain::transaction::TransactionKind;
 
     fn amount(s: &str) -> Option<Amount> {
         Some(s.parse().unwrap())
@@ -119,15 +90,6 @@ mod tests {
         assert_eq!(rows.len(), 6);
         assert!(rows[..5].iter().all(Result::is_err));
         assert_eq!(rows[5].as_ref().unwrap().tx, 6);
-    }
-
-    #[test]
-    fn only_deposits_and_withdrawals_take_an_amount() {
-        assert!(TransactionKind::Deposit.takes_amount());
-        assert!(TransactionKind::Withdrawal.takes_amount());
-        assert!(!TransactionKind::Dispute.takes_amount());
-        assert!(!TransactionKind::Resolve.takes_amount());
-        assert!(!TransactionKind::Chargeback.takes_amount());
     }
 
     #[test]

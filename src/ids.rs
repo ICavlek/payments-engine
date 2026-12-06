@@ -4,7 +4,7 @@ use thiserror::Error;
 use tracing::{error, warn};
 
 use crate::config::Config;
-use crate::transaction::TxId;
+use crate::domain::TxId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum IdError {

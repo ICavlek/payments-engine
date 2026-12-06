@@ -32,8 +32,8 @@ mod tests {
     use super::*;
     use crate::domain::AccountError;
     use crate::domain::Amount;
+    use crate::domain::{Transaction, TransactionKind};
     use crate::engine::Engine;
-    use crate::transaction::{Transaction, TransactionKind};
 
     fn deposit(client: ClientId, tx: u32, amount: &str) -> Transaction {
         Transaction {

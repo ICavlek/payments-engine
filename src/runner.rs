@@ -6,7 +6,7 @@ use crate::config::Config;
 use crate::engine::Engine;
 use crate::error::AppError;
 use crate::ids::{IdError, IdRegistry};
-use crate::transaction::read_transactions;
+use crate::input::read_transactions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Report {

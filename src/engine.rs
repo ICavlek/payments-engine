@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use thiserror::Error;
 
 use crate::domain::{Account, AccountError, Amount, ClientId};
-use crate::transaction::{Transaction, TransactionKind, TxId};
+use crate::domain::{Transaction, TransactionKind, TxId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum EngineError {
