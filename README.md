@@ -22,7 +22,7 @@ Work in progress, built in small commits.
 | Dispute | done |
 | Resolve | done |
 | Chargeback (locks the account) | done |
-| Locked account rejects deposits and withdrawals | done |
+| Locked account rejects every transaction | done |
 | Duplicate IDs across deposits and withdrawals | planned |
 | `--workers`, `--batch-size`, `--channel-capacity` (see [Configuration](#configuration-planned)) | planned |
 | Benchmarks, single vs. multi-threaded (see [Benchmarks](#benchmarks-planned)) | planned |
@@ -106,18 +106,18 @@ Dispute assumptions:
 - A chargeback removes the held funds, so `held` and `total` both drop by the
   disputed amount, and locks the account. It only applies to a deposit that is
   currently under dispute; otherwise it is rejected with a warning and the
-  account is not locked. A charged-back deposit is final: it cannot be
-  disputed, resolved or charged back again.
+  account is not locked. A charged-back deposit is final: the engine forgets
+  it, and since the account is now locked, nothing more can be applied to it.
 - Because a resolved deposit is back in its normal state, it can be disputed
   again. The spec does not say a resolve is final, so this is allowed.
 - A deposit that reuses an existing deposit transaction ID is rejected with a
   warning. Checking IDs across withdrawals as well is planned.
 
-- A locked account rejects new deposits and withdrawals with a warning and
-  changes nothing. The spec only says the account is frozen, so this is an
-  interpretation: a freeze that still lets money move would mean nothing.
-- Disputes, resolves and chargebacks on a locked account's other deposits are
-  still accepted, so that its remaining history can be settled.
+- A locked account is frozen: every later row for it, whatever its type, is
+  rejected with a warning and changes nothing. The spec only says the account
+  is frozen, so this is an interpretation: a freeze means nothing moves until
+  someone intervenes from outside. Funds that were under dispute on another
+  deposit at the moment of the chargeback therefore stay held.
 
 ## Testing
 

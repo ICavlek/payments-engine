@@ -75,15 +75,15 @@ fn chargeback_removes_funds_locks_the_account_and_invalid_ones_are_warned_about(
         sorted_lines(&expected)
     );
     assert!(stderr.contains("record=7 client=1 tx=1"));
-    assert!(stderr.contains("not under dispute"));
     assert!(stderr.contains("record=8 client=2 tx=1"));
-    assert!(stderr.contains("belongs to another client"));
+    assert!(stderr.contains("does not exist"));
     assert!(stderr.contains("record=9 client=1 tx=99"));
+    assert!(stderr.contains("account is locked"));
     assert!(stderr.contains("processed=6 skipped=3"));
 }
 
 #[test]
-fn locked_account_rejects_deposits_and_withdrawals_with_warnings() {
+fn locked_account_rejects_every_transaction_with_warnings() {
     let output = run("locked.csv");
     let expected = fs::read_to_string("tests/data/locked.expected.csv").unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
@@ -95,8 +95,9 @@ fn locked_account_rejects_deposits_and_withdrawals_with_warnings() {
     );
     assert!(stderr.contains("record=5 client=1 tx=3"));
     assert!(stderr.contains("record=6 client=1 tx=4"));
+    assert!(stderr.contains("record=7 client=1 tx=2"));
     assert!(stderr.contains("account is locked"));
-    assert!(stderr.contains("processed=5 skipped=2"));
+    assert!(stderr.contains("processed=5 skipped=3"));
 }
 
 #[test]

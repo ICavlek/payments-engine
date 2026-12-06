@@ -22,8 +22,6 @@ pub enum EngineError {
     AlreadyDisputed,
     #[error("transaction is not under dispute")]
     NotDisputed,
-    #[error("transaction was already charged back")]
-    AlreadyChargedBack,
     #[error(transparent)]
     Account(#[from] AccountError),
 }
@@ -32,7 +30,6 @@ pub enum EngineError {
 enum DepositState {
     Normal,
     Disputed,
-    ChargedBack,
 }
 
 /// What the engine remembers about a deposit so it can be disputed later.
@@ -61,6 +58,7 @@ impl Engine {
     }
 
     pub fn process(&mut self, transaction: Transaction) -> Result<(), EngineError> {
+        self.ensure_unlocked(transaction.client)?;
         match transaction.kind {
             TransactionKind::Deposit => self.deposit(&transaction),
             TransactionKind::Withdrawal => self.withdraw(&transaction),
@@ -72,7 +70,6 @@ impl Engine {
 
     fn deposit(&mut self, transaction: &Transaction) -> Result<(), EngineError> {
         let amount = transaction.amount.ok_or(EngineError::MissingAmount)?;
-        self.ensure_unlocked(transaction.client)?;
         if self.deposits.contains_key(&transaction.tx) {
             return Err(EngineError::DuplicateTransaction);
         }
@@ -90,17 +87,14 @@ impl Engine {
 
     fn withdraw(&mut self, transaction: &Transaction) -> Result<(), EngineError> {
         let amount = transaction.amount.ok_or(EngineError::MissingAmount)?;
-        self.ensure_unlocked(transaction.client)?;
         self.account_mut(transaction.client).withdraw(amount)?;
         Ok(())
     }
 
     fn dispute(&mut self, transaction: &Transaction) -> Result<(), EngineError> {
         let record = find_deposit(&mut self.deposits, transaction)?;
-        match record.state {
-            DepositState::Normal => {}
-            DepositState::Disputed => return Err(EngineError::AlreadyDisputed),
-            DepositState::ChargedBack => return Err(EngineError::AlreadyChargedBack),
+        if record.state != DepositState::Normal {
+            return Err(EngineError::AlreadyDisputed);
         }
 
         self.accounts
@@ -135,7 +129,7 @@ impl Engine {
             .entry(record.client)
             .or_default()
             .chargeback(record.amount)?;
-        record.state = DepositState::ChargedBack;
+        self.deposits.remove(&transaction.tx);
         Ok(())
     }
 
@@ -550,29 +544,6 @@ mod tests {
         assert!(!account(&engine, 1).is_locked());
     }
 
-    #[test]
-    fn a_charged_back_deposit_is_final() {
-        let mut engine = disputed_engine();
-        engine
-            .process(tx(TransactionKind::Chargeback, 1, 1, None))
-            .unwrap();
-        let before = account(&engine, 1);
-
-        assert_eq!(
-            engine.process(tx(TransactionKind::Chargeback, 1, 1, None)),
-            Err(EngineError::NotDisputed)
-        );
-        assert_eq!(
-            engine.process(tx(TransactionKind::Resolve, 1, 1, None)),
-            Err(EngineError::NotDisputed)
-        );
-        assert_eq!(
-            engine.process(tx(TransactionKind::Dispute, 1, 1, None)),
-            Err(EngineError::AlreadyChargedBack)
-        );
-        assert_eq!(account(&engine, 1), before);
-    }
-
     fn locked_engine() -> Engine {
         let mut engine = engine_with_deposit(1, 1, "10");
         engine
@@ -625,18 +596,44 @@ mod tests {
     }
 
     #[test]
-    fn locked_account_can_still_settle_its_other_deposits() {
+    fn locked_account_rejects_every_kind_of_transaction() {
         let mut engine = locked_engine();
-
         engine
-            .process(tx(TransactionKind::Dispute, 1, 2, None))
+            .process(tx(TransactionKind::Deposit, 2, 3, Some("1")))
             .unwrap();
-        assert_eq!(account(&engine, 1).held(), amount("5"));
+        let before = account(&engine, 1);
 
-        engine
-            .process(tx(TransactionKind::Resolve, 1, 2, None))
-            .unwrap();
-        assert_eq!(account(&engine, 1).held(), Amount::ZERO);
-        assert!(account(&engine, 1).is_locked());
+        for row in [
+            tx(TransactionKind::Deposit, 1, 4, Some("1")),
+            tx(TransactionKind::Withdrawal, 1, 5, Some("1")),
+            tx(TransactionKind::Dispute, 1, 2, None),
+            tx(TransactionKind::Resolve, 1, 2, None),
+            tx(TransactionKind::Chargeback, 1, 2, None),
+        ] {
+            assert_eq!(engine.process(row), Err(EngineError::AccountLocked));
+        }
+
+        assert_eq!(account(&engine, 1), before);
+    }
+
+    #[test]
+    fn funds_under_dispute_stay_held_when_the_account_locks() {
+        let mut engine = engine_with_deposit(1, 1, "10");
+        for row in [
+            tx(TransactionKind::Deposit, 1, 2, Some("5")),
+            tx(TransactionKind::Dispute, 1, 1, None),
+            tx(TransactionKind::Dispute, 1, 2, None),
+            tx(TransactionKind::Chargeback, 1, 1, None),
+        ] {
+            engine.process(row).unwrap();
+        }
+
+        assert_eq!(
+            engine.process(tx(TransactionKind::Resolve, 1, 2, None)),
+            Err(EngineError::AccountLocked)
+        );
+        let account = account(&engine, 1);
+        assert_eq!(account.held(), amount("5"));
+        assert!(account.is_locked());
     }
 }
