@@ -38,7 +38,7 @@ fn init_tracing() {
 fn run(path: &Path) -> Result<()> {
     let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     let input = BufReader::new(file);
-    let (engine, report) = process_stream(input)?;
+    let (engine, report) = process_stream(input);
 
     write_accounts(io::stdout(), engine.accounts())?;
 

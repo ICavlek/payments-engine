@@ -3,7 +3,6 @@ use std::io::Read;
 use tracing::warn;
 
 use crate::engine::Engine;
-use crate::error::AppError;
 use crate::transaction::read_transactions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -15,7 +14,7 @@ pub struct Report {
 /// Streams CSV rows through a fresh engine. Every row that cannot be parsed
 /// or is rejected by the engine is logged as a warning and counted, never
 /// dropped silently.
-pub fn process_stream<R: Read>(input: R) -> Result<(Engine, Report), AppError> {
+pub fn process_stream<R: Read>(input: R) -> (Engine, Report) {
     let mut engine = Engine::new();
     let mut report = Report::default();
 
@@ -38,7 +37,7 @@ pub fn process_stream<R: Read>(input: R) -> Result<(Engine, Report), AppError> {
             }
         }
     }
-    Ok((engine, report))
+    (engine, report)
 }
 
 #[cfg(test)]
@@ -78,9 +77,8 @@ mod tests {
             .with_ansi(false)
             .without_time()
             .finish();
-        let (engine, report) = tracing::subscriber::with_default(subscriber, || {
-            process_stream(input.as_bytes()).unwrap()
-        });
+        let (engine, report) =
+            tracing::subscriber::with_default(subscriber, || process_stream(input.as_bytes()));
         let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
         (engine, report, logs)
     }
