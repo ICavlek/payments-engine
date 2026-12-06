@@ -83,10 +83,12 @@ check for overflow and insufficient funds.
 - Amounts have at most four decimals. A value with more is rejected, not
   rounded, because silently changing money is worse than skipping a row.
 - The largest representable amount is about 922,337,203,685,477.5807 (the
-  limit of an `i64` in 1/10,000 units). A deposit that would overflow a
-  balance is rejected.
+  limit of an `i64` in 1/10,000 units). A deposit that would overflow
+  `available` or the account's `total` is rejected with a warning, so every
+  account can always be written to the output.
 - Transactions appear in chronological order in the file.
-- A client's account is created the first time it is mentioned.
+- A client's account is created by the first successful deposit. A rejected
+  row, such as a withdrawal for an unknown client, creates nothing.
 - A skipped row never affects any account.
 
 Dispute assumptions:

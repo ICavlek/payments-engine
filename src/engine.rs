@@ -237,6 +237,20 @@ mod tests {
     }
 
     #[test]
+    fn deposit_that_would_overflow_total_is_rejected_and_total_stays_readable() {
+        let max = "922337203685477.5807";
+        let mut engine = engine_with_deposit(1, 1, max);
+        engine
+            .process(tx(TransactionKind::Dispute, 1, 1, None))
+            .unwrap();
+
+        let result = engine.process(tx(TransactionKind::Deposit, 1, 2, Some(max)));
+
+        assert_eq!(result, Err(EngineError::Account(AccountError::Overflow)));
+        assert_eq!(account(&engine, 1).total(), Ok(amount(max)));
+    }
+
+    #[test]
     fn creates_account_on_first_mention_in_any_order() {
         let mut engine = Engine::new();
         engine

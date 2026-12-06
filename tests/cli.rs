@@ -101,6 +101,22 @@ fn locked_account_rejects_every_transaction_with_warnings() {
 }
 
 #[test]
+fn deposit_that_would_overflow_the_total_is_rejected_and_the_report_is_complete() {
+    let output = run("overflow.csv");
+    let expected = fs::read_to_string("tests/data/overflow.expected.csv").unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+
+    assert!(output.status.success());
+    assert_eq!(
+        sorted_lines(&String::from_utf8(output.stdout).unwrap()),
+        sorted_lines(&expected)
+    );
+    assert!(stderr.contains("record=3 client=1 tx=2"));
+    assert!(stderr.contains("balance overflow"));
+    assert!(stderr.contains("processed=3 skipped=1"));
+}
+
+#[test]
 fn bad_rows_are_warned_about_and_valid_rows_still_processed() {
     let output = run("bad_rows.csv");
     let stdout = String::from_utf8(output.stdout).unwrap();

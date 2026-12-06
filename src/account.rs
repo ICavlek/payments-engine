@@ -49,10 +49,16 @@ impl Account {
     }
 
     pub fn deposit(&mut self, amount: Amount) -> Result<(), AccountError> {
-        self.available = self
+        let available = self
             .available
             .checked_add(amount)
             .ok_or(AccountError::Overflow)?;
+        // `total` must stay representable, or the account could no longer be
+        // written to the output.
+        available
+            .checked_add(self.held)
+            .ok_or(AccountError::Overflow)?;
+        self.available = available;
         Ok(())
     }
 
@@ -207,6 +213,19 @@ mod tests {
         assert_eq!(account.held(), Amount::ZERO);
         assert_eq!(account.total(), Ok(amount("3")));
         assert!(account.is_locked());
+    }
+
+    #[test]
+    fn deposit_that_would_overflow_total_is_rejected() {
+        let max = amount("922337203685477.5807");
+        let mut account = Account::default();
+        account.deposit(max).unwrap();
+        account.hold(max).unwrap();
+        let before = account;
+
+        assert_eq!(account.deposit(max), Err(AccountError::Overflow));
+        assert_eq!(account, before);
+        assert_eq!(account.total(), Ok(max));
     }
 
     #[test]
