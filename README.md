@@ -13,19 +13,10 @@ only the CSV.
 
 ## Status
 
-Work in progress, built in small commits.
-
-| Feature | Status |
-|---|---|
-| Deposit | done |
-| Withdrawal (fails without changing state if funds are insufficient) | done |
-| Dispute | done |
-| Resolve | done |
-| Chargeback (locks the account) | done |
-| Locked account rejects every transaction | done |
-| Duplicate transaction IDs across deposits and withdrawals | done |
-| `--workers`, `--batch-size`, `--channel-capacity` (see [Configuration](#configuration-planned)) | planned |
-| Benchmarks, single vs. multi-threaded (see [Benchmarks](#benchmarks-planned)) | planned |
+All five transaction types (deposit, withdrawal, dispute, resolve and
+chargeback) are implemented and tested, together with locked accounts and
+transaction ID checks. Configuration flags, benchmarks and a sharded engine are
+planned; see the [Roadmap](#roadmap).
 
 Rows that cannot be applied are reported as warnings and skipped. They are
 never dropped silently.
@@ -78,7 +69,7 @@ transactions.csv --> reader --> engine --> writer --> stdout (accounts CSV)
 
 Types carry the invariants. `Amount` is a fixed-point number whose parser
 rejects negative input (a balance can still go negative after a dispute, see
-below), `ClientId` and `TxId` are `u16` and `u32`, and the engine and the
+[Behaviour](#behaviour)), `ClientId` and `TxId` are `u16` and `u32`, and the engine and the
 account only change state through methods that check for overflow and
 insufficient funds and leave everything unchanged when they fail.
 
@@ -98,101 +89,83 @@ Dependencies are common crates: `csv` and `serde` for input, `thiserror` and
   `1` for a fatal error such as an unreadable file or a missing header; `2` for
   a usage error.
 
-## Assumptions
+## Behaviour
 
-- Amounts have at most four decimals. A value with more is rejected, not
-  rounded, because silently changing money is worse than skipping a row.
-- The amount of a deposit or withdrawal must be greater than zero. A zero
-  amount is rejected with a warning, so an empty row can never create an
-  account.
-- Dispute, resolve and chargeback rows refer to an earlier deposit and carry
-  no amount. If one has an amount anyway, it is ignored with a warning, and the
-  row is applied to the deposit's own amount.
-- The largest representable amount is about 922,337,203,685,477.5807 (the
-  limit of an `i64` in 1/10,000 units). A deposit that would overflow
-  `available` or the account's `total` is rejected with a warning, so every
-  account can always be written to the output.
-- A deposit or withdrawal without an amount, or with a negative amount, is
-  rejected with a warning.
-- Transaction type names are lowercase, as in the specification. Any other
-  spelling is an unknown type and the row is skipped with a warning.
-- Transactions appear in chronological order in the file.
-- A client's account is created by the first successful deposit. A rejected
-  row, such as a withdrawal for an unknown client, creates nothing.
-- A skipped row never affects any account.
+Where the specification is silent, the rules below are our choices. The ones
+most likely to matter are listed again in
+[Open decisions to confirm](#open-decisions-to-confirm).
 
-Dispute and account-state assumptions:
+**Accounts and amounts**
+- An account is created by the first successful deposit. A rejected row never
+  creates or changes an account.
+- A deposit or withdrawal needs an amount above zero, with at most four
+  decimals. Zero, negative and over-precise amounts are rejected, never
+  rounded.
+- The largest amount is about 922,337,203,685,477.5807. A deposit that would
+  overflow `available` or `total` is rejected, so every account can always be
+  written to the output.
+- Type names are lowercase, as in the specification. Rows are assumed to be in
+  chronological order.
+- Transaction IDs are unique across deposits and withdrawals. A repeated ID is
+  rejected, which protects against a partner resending a row. A rejected row
+  does not use up its ID.
 
-- Only deposits can be disputed. Withdrawals are not remembered, so a dispute
-  that names one is rejected as an unknown transaction.
-- A dispute must come from the client that owns the transaction; otherwise it
-  is rejected and no account is created or changed.
-- A dispute that references an unknown transaction, or one that is already
-  disputed, is rejected with a warning.
-- If part of a deposit was withdrawn before the dispute, the full deposit is
-  still held and `available` becomes negative (the total stays correct). This
-  is how a bank treats it: the client owes the money if the dispute is lost.
-- A resolve releases the held funds and returns the deposit to its normal
-  state. A resolve on a transaction that is unknown, belongs to another
-  client or is not under dispute is rejected with a warning.
-- A chargeback removes the held funds, so `held` and `total` both drop by the
-  disputed amount, and locks the account. It only applies to a deposit that is
-  currently under dispute; otherwise it is rejected with a warning and the
-  account is not locked. A charged-back deposit is final: the engine forgets
-  it, and since the account is now locked, nothing more can be applied to it.
-- Because a resolved deposit is back in its normal state, it can be disputed
-  again. The spec does not say a resolve is final, so this is allowed.
-- Transaction IDs are unique across deposits and withdrawals. A row that
-  reuses the ID of an accepted deposit or withdrawal is rejected with a
-  warning. This protects against a partner resending a row, which would
-  otherwise debit a client twice. A rejected row does not use up its ID.
-- A locked account is frozen: every later row for it, whatever its type, is
-  rejected with a warning and changes nothing. The spec only says the account
-  is frozen, so this is an interpretation: a freeze means nothing moves until
-  someone intervenes from outside. Funds that were under dispute on another
-  deposit at the moment of the chargeback therefore stay held.
+**Deposit and withdrawal**
+- A deposit adds to `available` and `total` and is remembered so it can be
+  disputed.
+- A withdrawal needs enough `available` funds, otherwise it fails and changes
+  nothing. A withdrawal for a client with no account is rejected as "client has
+  no account".
+
+**Dispute, resolve and chargeback**
+- They refer to an earlier deposit by ID and carry no amount. If one has an
+  amount anyway, it is ignored with a warning and the deposit's own amount is
+  used.
+- Only deposits can be disputed, and only by the client that owns them. An
+  unknown transaction or another client's transaction is rejected, and no
+  account is created.
+- A dispute holds the full deposit: `available` falls and `held` rises, and
+  `total` is unchanged. If part of the deposit was already withdrawn,
+  `available` becomes negative: the client owes the money if the dispute is
+  lost.
+- A resolve releases the held funds and returns the deposit to its normal state,
+  so it can be disputed again. It needs the deposit to be under dispute.
+- A chargeback needs the deposit to be under dispute. It removes the held
+  funds (`held` and `total` both fall), locks the account and forgets the
+  deposit. Otherwise it is rejected and the account is not locked.
+
+**Locked accounts**
+- A locked account is frozen: every later row for it, of any type, is rejected
+  with a warning and changes nothing. Funds that were under dispute on another
+  deposit at the time of the chargeback stay held.
 
 ## Open decisions to confirm
 
-The specification leaves these points open. Each one is a choice we made, and
-each could change the output. A decision stays **open** until the right side
-confirms it. The full reasoning is in [Assumptions](#assumptions).
+The specification leaves these points open, and each could change the output.
+A decision stays **open** until the right side confirms it. **Provider** is the
+partner who sends us the CSV; **Consumer** is whoever reads our output
+(accounting, risk, the next service).
 
-- **Provider**: whoever sends us the CSV (the payment partner).
-- **Consumer**: whoever reads our output (accounting, risk, the next service).
+| ID | Situation and our choice | Risk if wrong | Ask | Status |
+|----|--------------------------|---------------|-----|--------|
+| D1 | Locked account: every later row is rejected | Rows the consumer expects are skipped | Consumer (risk) | open |
+| D2 | Dispute names a withdrawal: rejected, only deposits can be disputed | A disputed withdrawal is ignored | Provider | open |
+| D3 | Repeated transaction ID: rejected, even across deposits and withdrawals | A valid row that reuses an ID is lost | Provider | open |
+| D4 | Zero amount: rejected, creates no account | A zero row the provider counts is skipped | Provider | open |
+| D5 | Withdrawal for an unknown client: rejected, no account created (the spec says "create a new record") | An empty row is missing from the output | Consumer | open |
+| D6 | Dispute after a partial withdrawal: full deposit held, `available` may go negative | Balances differ from the consumer's model | Consumer (accounting) | open |
+| D7 | Dispute after a resolve: allowed again | A second dispute is applied where it is not wanted | Provider | open |
+| D8 | Amount on a dispute, resolve or chargeback row: ignored with a warning | The provider meant a partial amount | Provider | open |
+| D9 | More than four decimals: rejected, not rounded | A row the provider considers valid is skipped | Provider | open |
+| D10 | Balance beyond about 922 trillion: the deposit is rejected | A very large deposit is refused | Consumer | open |
+| D11 | Row that cannot be parsed: warned and skipped, the run exits 0 | Operators miss a failing run | Consumer (operations) | open |
 
-| ID | Situation | Spec says | Our decision | Impact if wrong | Confirm with | Status |
-|----|-----------|-----------|--------------|-----------------|--------------|--------|
-| D1 | Row for a locked account | "Frozen" only | Every later row is rejected with a warning | Rows the consumer expects to apply are skipped | Consumer (risk) | open |
-| D2 | Dispute names a withdrawal | "A transaction" | Only deposits can be disputed | A disputed withdrawal is ignored | Provider | open |
-| D3 | Repeated transaction ID | "Globally unique" | The repeat is rejected, even across deposits and withdrawals | A valid row that reuses an ID is lost | Provider | open |
-| D4 | Zero amount | Silent | Rejected, so it creates no account | A zero row the provider expects to count is skipped | Provider | open |
-| D5 | Withdrawal for an unknown client | "Create a new record" | Rejected as "client has no account", and no account is created. A withdrawal takes money out of an account that does not exist, which usually means the feed is incomplete or out of order | An empty row is missing from the output | Consumer | open |
-| D6 | Dispute after a partial withdrawal | Silent | The full deposit is held, so `available` may go negative | Balances differ from the consumer's model | Consumer (accounting) | open |
-| D7 | Dispute after a resolve | Silent | Allowed again | A second dispute is applied where it may not be wanted | Provider | open |
-| D8 | Amount on a dispute, resolve or chargeback row | "Does not specify an amount" | Ignored with a warning; the deposit's amount is used | The provider meant a partial amount that is not applied | Provider | open |
-| D9 | More than four decimals | "Up to four" | Rejected, not rounded | A row the provider considers valid is skipped | Provider | open |
-| D10 | Balance beyond the `i64` range (about 922 trillion) | Silent | The deposit is rejected with a warning | A very large deposit is refused | Consumer | open |
-| D11 | Row that cannot be parsed | Assumed valid | Warned, counted and skipped; the run continues and exits 0 | Operators miss a failing run if they only check the exit code | Consumer (operations) | open |
+On D5: a withdrawal from an account that does not exist usually means the feed
+is incomplete or out of order, so we reject it and warn instead of creating an
+empty client.
 
-Each decision is covered by a test, so changing one means changing the test too:
-
-| ID | Tests |
-|----|-------|
-| D1 | `engine::locked_account_rejects_every_kind_of_transaction`, CLI `locked_account_rejects_every_transaction_with_warnings` |
-| D2 | `engine::withdrawals_cannot_be_disputed` |
-| D3 | `engine::withdrawal_cannot_reuse_a_deposit_id`, `engine::deposit_cannot_reuse_a_withdrawal_id`, CLI `repeated_transaction_ids_are_rejected_with_warnings` |
-| D4 | `engine::zero_deposit_is_rejected_and_creates_no_account`, CLI `zero_amounts_are_rejected_and_create_no_account` |
-| D5 | `engine::withdrawal_for_an_unknown_client_is_rejected_and_creates_no_account` |
-| D6 | `engine::dispute_after_partial_withdrawal_makes_available_negative` |
-| D7 | `engine::deposit_can_be_disputed_again_after_a_resolve` |
-| D8 | `engine::dispute_uses_the_deposit_amount_not_the_row_amount`, CLI `amount_on_a_dispute_style_row_is_ignored_with_a_warning` |
-| D9 | `amount::rejects_more_than_four_decimals` |
-| D10 | `account::deposit_that_would_overflow_total_is_rejected`, CLI `deposit_that_would_overflow_the_total_is_rejected_and_the_report_is_complete` |
-| D11 | `runner::warns_about_unparsable_and_rejected_rows_and_continues`, CLI `bad_rows_are_warned_about_and_valid_rows_still_processed` |
-
-When a decision is confirmed, change its status to `confirmed (who, date)`. If
-it changes, update the code, the test and this table together.
+When a decision is confirmed, set its status to `confirmed (who, date)`. If it
+changes, update the code, its test and this table together.
 
 ## Testing
 
@@ -202,15 +175,14 @@ cargo clippy --all-targets
 cargo fmt --check
 ```
 
-- Unit tests cover parsing and formatting of amounts, account arithmetic,
-  engine behaviour, the CSV reader, the output writer and the runner,
-  including that warnings are emitted.
-- Integration tests in `tests/cli.rs` run the real binary against sample files
-  in `tests/data/`, each with its expected output where there is one: the
-  example from the specification, bad rows, and one file per rule (dispute,
-  resolve, chargeback, locked account, repeated IDs, zero amounts, amount on a
-  dispute row, overflow). They also cover a missing argument, an extra
-  argument, an unreadable file and `--help`.
+- Unit tests cover amounts, accounts, the engine, the CSV reader, the output
+  writer and the runner, including that warnings are emitted.
+- Integration tests in `tests/cli.rs` run the real binary against the sample
+  files in `tests/data/`, each with its expected output where there is one:
+  `basic` (the example from the specification), `dispute`, `resolve`,
+  `chargeback`, `locked`, `duplicates`, `zero`, `amount_on_dispute`,
+  `overflow`, `bad_rows` and `no_header`. They also cover a missing argument,
+  an extra argument, an unreadable file and `--help`.
 
 ## Limits
 
@@ -227,10 +199,13 @@ cargo fmt --check
   once at the end.
 - **No persistence.** State lives in memory for the length of one run.
 
-## Configuration (planned)
+## Roadmap
 
-Everything below is **planned**; today the program takes only the input path.
-The tunable knobs control how much work is in flight, so they can be adjusted
+Everything here is planned and not yet in the code.
+
+### Configuration (planned)
+
+Today the program takes only the input path. The tunable knobs control how much work is in flight, so they can be adjusted
 to the machine. Every flag has a default, so
 `cargo run -- transactions.csv > accounts.csv` always works without options.
 
@@ -256,9 +231,9 @@ with the number of distinct deposits, not with a setting. It cannot be capped
 without breaking correctness: if old deposits were evicted, a later dispute on
 one of them would be ignored. Reaching a limit would have to fail loudly, never
 evict silently. The real options are spilling it to an external store keyed by
-transaction ID, or sharding across machines (see below).
+transaction ID, or sharding across machines (see [Scaling](#scaling-where-this-goes-next)).
 
-## Benchmarks (planned)
+### Benchmarks (planned)
 
 A deterministic generator will produce inputs of a chosen size (for example
 one million rows) and a Criterion harness will measure rows per second for each
@@ -274,7 +249,7 @@ Two scenarios will be measured and reported as they come out:
   in for a database or RPC call. This is where extra workers should scale
   close to linearly.
 
-## Scaling: where this goes next
+### Scaling: where this goes next
 
 The engine owns all of its state and touches one client per transaction, so it
 can be sharded by client with one caveat, described below. The plan, in
