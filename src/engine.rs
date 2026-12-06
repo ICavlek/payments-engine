@@ -87,7 +87,10 @@ impl Engine {
 
     fn withdraw(&mut self, transaction: &Transaction) -> Result<(), EngineError> {
         let amount = transaction.amount.ok_or(EngineError::MissingAmount)?;
-        self.account_mut(transaction.client).withdraw(amount)?;
+        self.accounts
+            .get_mut(&transaction.client)
+            .ok_or(AccountError::InsufficientFunds)?
+            .withdraw(amount)?;
         Ok(())
     }
 
@@ -218,6 +221,19 @@ mod tests {
         assert!(results[..4].iter().all(Result::is_ok));
         assert_eq!(balance(&engine, 1), (amount("1.5"), amount("1.5")));
         assert_eq!(balance(&engine, 2), (amount("2.0"), amount("2.0")));
+    }
+
+    #[test]
+    fn withdrawal_for_an_unknown_client_is_rejected_and_creates_no_account() {
+        let mut engine = Engine::new();
+
+        let result = engine.process(tx(TransactionKind::Withdrawal, 7, 1, Some("5")));
+
+        assert_eq!(
+            result,
+            Err(EngineError::Account(AccountError::InsufficientFunds))
+        );
+        assert_eq!(engine.accounts().count(), 0);
     }
 
     #[test]
