@@ -1,6 +1,46 @@
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+
+use tracing_subscriber::fmt::MakeWriter;
+
 use super::*;
+use crate::domain::{Transaction, TransactionKind};
 use crate::engine::EngineError;
-use crate::pipeline::capture::capture;
+
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> MakeWriter<'a> for Captured {
+    type Writer = Captured;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+/// Returns what `work` returns and everything it logged, without colours or
+/// timestamps.
+fn capture<T>(work: impl FnOnce() -> T) -> (T, String) {
+    let captured = Captured::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(captured.clone())
+        .with_ansi(false)
+        .without_time()
+        .finish();
+    let result = tracing::subscriber::with_default(subscriber, work);
+    let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    (result, logs)
+}
 
 /// A small configuration, so tests do not reserve the default memory.
 fn small(limit: u64) -> Config {
@@ -308,4 +348,82 @@ fn warns_about_unparsable_and_rejected_rows_and_continues() {
     assert!(logs.contains("transaction rejected record=2 client=1 tx=2"));
     assert!(logs.contains("client has no account"));
     assert!(!logs.contains("record=3"));
+}
+
+fn transaction(kind: TransactionKind, client: u16, tx: u32, amount: Option<&str>) -> Transaction {
+    Transaction {
+        kind,
+        client,
+        tx,
+        amount: amount.map(|value| value.parse().unwrap()),
+    }
+}
+
+fn apply_rows(rows: Vec<Transaction>) -> (Engine, Report, String) {
+    let ((engine, report), logs) = capture(|| {
+        let mut engine = Engine::new();
+        let mut report = Report::default();
+        for (index, row) in rows.into_iter().enumerate() {
+            apply(&mut engine, &mut report, index as u64 + 1, row);
+        }
+        (engine, report)
+    });
+    (engine, report, logs)
+}
+
+#[test]
+fn apply_counts_an_applied_row_and_a_rejected_one() {
+    let (engine, report, logs) = apply_rows(vec![
+        transaction(TransactionKind::Deposit, 1, 1, Some("1.0")),
+        transaction(TransactionKind::Withdrawal, 1, 2, Some("5.0")),
+    ]);
+
+    assert_eq!(
+        report,
+        Report {
+            processed: 1,
+            skipped: 1
+        }
+    );
+    assert_eq!(engine.accounts().count(), 1);
+    assert!(logs.contains("record=2 client=1 tx=2"));
+    assert!(logs.contains("insufficient available funds"));
+}
+
+#[test]
+fn apply_warns_about_an_amount_on_a_dispute_row() {
+    let (_, report, logs) = apply_rows(vec![
+        transaction(TransactionKind::Deposit, 1, 1, Some("10.0")),
+        transaction(TransactionKind::Dispute, 1, 1, Some("99.0")),
+    ]);
+
+    assert_eq!(
+        report,
+        Report {
+            processed: 2,
+            skipped: 0
+        }
+    );
+    assert!(logs.contains("record=2 client=1 tx=1 amount=99.0000"));
+}
+
+#[test]
+fn reports_add_up() {
+    let mut total = Report {
+        processed: 3,
+        skipped: 1,
+    };
+
+    total += Report {
+        processed: 4,
+        skipped: 2,
+    };
+
+    assert_eq!(
+        total,
+        Report {
+            processed: 7,
+            skipped: 3
+        }
+    );
 }

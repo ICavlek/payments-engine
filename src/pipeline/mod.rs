@@ -7,8 +7,6 @@ use crate::engine::Engine;
 use crate::error::AppError;
 use crate::input::{IdError, IdRegistry, read_transactions};
 
-#[cfg(test)]
-mod capture;
 mod report;
 mod shard;
 
