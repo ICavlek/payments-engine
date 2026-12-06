@@ -50,18 +50,24 @@ transactions.csv --> reader --> engine --> writer --> stdout (accounts CSV)
 
 ```
 src/
-  domain/    Amount, Account, Transaction: plain values, no dependencies
-  input/     reader (CSV to transactions) and the ID registry
-  engine.rs  the rules, one account per client
-  output.rs  accounts to CSV
-  runner.rs  wires input, engine and output together
-  config.rs  settings and their validation
-  error.rs   AppError
-  main.rs    command line, logging, startup
+  main.rs       the binary: hands the command line to app
+  cli.rs        arguments, and building the validated Config from them
+  telemetry.rs  logging setup
+  app.rs        open the file, process it, write the result
+  lib.rs        the library below
+  domain/       Amount, Account, Transaction: plain values, no dependencies
+  input/        reader (CSV to transactions) and the ID registry
+  engine.rs     the rules, one account per client
+  pipeline/     wires input, engine and output together; Report and apply
+  output.rs     accounts to CSV
+  config.rs     settings, their validation and their layers
+  error.rs      AppError
 ```
 
 Dependencies point one way: `domain` depends on nothing in the crate, `input`,
-`engine` and `output` depend on `domain`, and `runner` ties them together.
+`engine` and `output` depend on `domain`, and `pipeline` ties them together.
+`main.rs`, `cli.rs`, `telemetry.rs` and `app.rs` form the binary on top of the
+library, so the library holds no command-line or logging-setup code.
 
 - **`Amount`** (`src/domain/amount.rs`): money is an integer count of 1/10,000 units
   in an `i64`. No floating point is used anywhere. Parsing accepts up to four
@@ -78,11 +84,14 @@ Dependencies point one way: `domain` depends on nothing in the crate, `input`,
   row once, in file order, so the check is exact.
 - **Reader** (`src/input/reader.rs`): streams one CSV record at a time, so
   memory does not depend on the input size.
-- **Runner** (`src/runner.rs`): connects the reader to the engine, logs a
+- **Pipeline** (`src/pipeline/`): connects the reader to the engine, logs a
   warning for every skipped row and returns processed and skipped counts.
+  `apply` applies one row to an engine and counts it, and is what the shard
+  workers will reuse.
 - **Output** (`src/output.rs`): writes the accounts as CSV to any `Write`.
-- **`main`** (`src/main.rs`): parses the command line (`clap`), starts logging
-  (`tracing`) and wires the pieces together. `src/error.rs` holds `AppError`.
+- **The binary** (`src/main.rs`, `cli.rs`, `telemetry.rs`, `app.rs`): parses the
+  command line (`clap`), starts logging (`tracing`) and wires the pieces
+  together. `src/error.rs` holds `AppError`.
 
 Types carry the invariants. `Amount` is a fixed-point number whose parser
 rejects negative input (a balance can still go negative after a dispute, see
@@ -194,7 +203,7 @@ cargo fmt --check
 ```
 
 - Unit tests cover amounts, accounts, the engine, the CSV reader, the output
-  writer and the runner, including that warnings are emitted.
+  writer and the pipeline, including that warnings are emitted.
 - Integration tests in `tests/cli.rs` run the real binary against the sample
   files in `tests/data/`, each with its expected output where there is one:
   `basic` (the example from the specification), `dispute`, `resolve`,
