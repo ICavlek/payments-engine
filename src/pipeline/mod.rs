@@ -9,10 +9,12 @@ use crate::error::AppError;
 use crate::input::{IdError, IdRegistry, read_transactions};
 
 mod report;
+mod route;
 mod shard;
 
 pub use report::{Report, apply};
-pub use shard::{Batch, Item, run_shard, shard_of};
+pub use route::route;
+pub use shard::{Item, run_shard, shard_of};
 
 /// Streams CSV rows through a fresh engine. Every row that cannot be parsed,
 /// reuses a transaction ID or is rejected by the engine is logged as a warning

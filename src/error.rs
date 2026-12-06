@@ -22,4 +22,6 @@ pub enum AppError {
     Ids(#[from] IdError),
     #[error(transparent)]
     Engine(#[from] EngineError),
+    #[error("a shard stopped before the whole input was read")]
+    WorkerStopped,
 }

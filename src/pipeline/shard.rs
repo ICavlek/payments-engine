@@ -13,8 +13,6 @@ pub struct Item {
     pub transaction: Transaction,
 }
 
-pub type Batch = Vec<Item>;
-
 const GOLDEN_RATIO: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// The shard that owns a client. A multiplicative hash of the client ID, so
@@ -25,15 +23,22 @@ pub fn shard_of(client: ClientId, shards: usize) -> usize {
     ((hash >> 32) % shards as u64) as usize
 }
 
-/// Applies the batches that arrive on `rx`, one row at a time, in the order
-/// they arrive, until the channel closes. Returns the engine and the counts.
-pub async fn run_shard(mut rx: mpsc::Receiver<Batch>, mut engine: Engine) -> (Engine, Report) {
+/// Applies the rows that arrive on `rx`, one at a time and in the order they
+/// arrive, until the channel closes. It takes up to `batch_size` waiting rows
+/// per wake-up into one vector that it reuses for the whole run, and never
+/// waits for a batch to fill. Returns the engine and the counts.
+pub async fn run_shard(
+    mut rx: mpsc::Receiver<Item>,
+    mut engine: Engine,
+    batch_size: usize,
+) -> (Engine, Report) {
     let mut report = Report::default();
-    while let Some(batch) = rx.recv().await {
+    let mut batch: Vec<Item> = Vec::with_capacity(batch_size);
+    while rx.recv_many(&mut batch, batch_size).await > 0 {
         for Item {
             record,
             transaction,
-        } in batch
+        } in batch.drain(..)
         {
             apply(&mut engine, &mut report, record, transaction);
         }
@@ -64,13 +69,13 @@ mod tests {
         }
     }
 
-    async fn run(batches: Vec<Batch>) -> (Engine, Report) {
-        let (tx, rx) = mpsc::channel(batches.len().max(1));
-        for batch in batches {
-            tx.send(batch).await.unwrap();
+    async fn run(items: Vec<Item>, batch_size: usize) -> (Engine, Report) {
+        let (tx, rx) = mpsc::channel(items.len().max(1));
+        for item in items {
+            tx.send(item).await.unwrap();
         }
         drop(tx);
-        run_shard(rx, Engine::new()).await
+        run_shard(rx, Engine::new(), batch_size).await
     }
 
     #[test]
@@ -117,14 +122,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn applies_every_batch_and_counts_the_rows() {
-        let (engine, report) = run(vec![
+    async fn applies_every_row_and_counts_them() {
+        let (engine, report) = run(
             vec![
                 item(1, TransactionKind::Deposit, 1, 1, Some("10.0")),
                 item(2, TransactionKind::Withdrawal, 1, 2, Some("4.0")),
+                item(3, TransactionKind::Withdrawal, 1, 3, Some("99.0")),
             ],
-            vec![item(3, TransactionKind::Withdrawal, 1, 3, Some("99.0"))],
-        ])
+            2,
+        )
         .await;
 
         assert_eq!(
@@ -139,30 +145,73 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn keeps_the_order_of_a_clients_rows_across_batches() {
-        let (engine, report) = run(vec![
-            vec![item(1, TransactionKind::Deposit, 1, 1, Some("10.0"))],
-            vec![item(2, TransactionKind::Dispute, 1, 1, None)],
-            vec![item(3, TransactionKind::Chargeback, 1, 1, None)],
-            vec![item(4, TransactionKind::Deposit, 1, 2, Some("1.0"))],
-        ])
+    async fn keeps_the_order_of_a_clients_rows_whatever_the_batch_size() {
+        for batch_size in [1, 2, 3, 100] {
+            let (engine, report) = run(
+                vec![
+                    item(1, TransactionKind::Deposit, 1, 1, Some("10.0")),
+                    item(2, TransactionKind::Dispute, 1, 1, None),
+                    item(3, TransactionKind::Chargeback, 1, 1, None),
+                    item(4, TransactionKind::Deposit, 1, 2, Some("1.0")),
+                ],
+                batch_size,
+            )
+            .await;
+
+            assert_eq!(
+                report,
+                Report {
+                    processed: 3,
+                    skipped: 1
+                },
+                "{batch_size}"
+            );
+            let (_, account) = engine.accounts().next().unwrap();
+            assert!(account.is_locked());
+            assert_eq!(account.held().to_string(), "0.0000");
+        }
+    }
+
+    #[tokio::test]
+    async fn applies_more_rows_than_fit_in_one_batch() {
+        let items = (1..=10)
+            .map(|n| item(n, TransactionKind::Deposit, 1, n as u32, Some("1.0")))
+            .collect();
+
+        let (engine, report) = run(items, 3).await;
+
+        assert_eq!(
+            report,
+            Report {
+                processed: 10,
+                skipped: 0
+            }
+        );
+        let (_, account) = engine.accounts().next().unwrap();
+        assert_eq!(account.available().to_string(), "10.0000");
+    }
+
+    #[tokio::test]
+    async fn applies_a_partial_batch_when_the_channel_closes() {
+        let (engine, report) = run(
+            vec![item(1, TransactionKind::Deposit, 1, 1, Some("5.0"))],
+            1_000,
+        )
         .await;
 
         assert_eq!(
             report,
             Report {
-                processed: 3,
-                skipped: 1
+                processed: 1,
+                skipped: 0
             }
         );
-        let (_, account) = engine.accounts().next().unwrap();
-        assert!(account.is_locked());
-        assert_eq!(account.held().to_string(), "0.0000");
+        assert_eq!(engine.accounts().count(), 1);
     }
 
     #[tokio::test]
     async fn an_input_that_closes_at_once_returns_an_empty_engine() {
-        let (engine, report) = run(vec![]).await;
+        let (engine, report) = run(vec![], 4).await;
 
         assert_eq!(report, Report::default());
         assert_eq!(engine.accounts().count(), 0);
@@ -173,10 +222,10 @@ mod tests {
         let mut engine = Engine::with_capacity(100, 10).unwrap();
         let existing = item(1, TransactionKind::Deposit, 1, 1, Some("5.0")).transaction;
         engine.process(existing).unwrap();
-        let (tx, rx) = mpsc::channel::<Batch>(1);
+        let (tx, rx) = mpsc::channel::<Item>(1);
         drop(tx);
 
-        let (engine, report) = run_shard(rx, engine).await;
+        let (engine, report) = run_shard(rx, engine, 4).await;
 
         assert_eq!(report, Report::default());
         assert_eq!(engine.accounts().count(), 1);

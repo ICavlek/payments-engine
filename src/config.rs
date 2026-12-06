@@ -56,11 +56,13 @@ pub struct Config {
     /// same on every machine; it matches the default shard count, so each
     /// shard can have a thread to itself.
     pub worker_threads: usize,
-    /// Rows read per chunk before it is split between the shards.
+    /// Most rows a shard takes from its channel and applies per wake-up. It
+    /// never waits for this many to arrive.
     pub batch_size: usize,
-    /// Batches queued per shard before the reader has to wait. A deeper queue
-    /// lets a busy shard fall behind for a while without stalling the reader
-    /// and, through it, the idle shards. With the defaults at most
+    /// Batches' worth of rows queued per shard (`channel_capacity x
+    /// batch_size` rows) before the reader has to wait. A deeper queue lets a
+    /// busy shard fall behind for a while without stalling the reader and,
+    /// through it, the idle shards. With the defaults at most
     /// 4 x 64 x 4,096 = about a million rows are queued, roughly 25 MB.
     pub channel_capacity: usize,
     /// Most deposits and transaction IDs the engines may remember in total.
@@ -115,10 +117,10 @@ pub struct ConfigOverrides {
     /// Threads that run the shard tasks
     #[arg(long, env = "PAYMENTS_WORKER_THREADS")]
     pub worker_threads: Option<usize>,
-    /// Rows read per chunk before it is split between the shards
+    /// Most rows a shard takes from its channel and applies per wake-up
     #[arg(long, env = "PAYMENTS_BATCH_SIZE")]
     pub batch_size: Option<usize>,
-    /// Batches queued per shard before the reader waits
+    /// Batches' worth of rows queued per shard (times batch size) before the reader waits
     #[arg(long, env = "PAYMENTS_CHANNEL_CAPACITY")]
     pub channel_capacity: Option<usize>,
     /// Most deposits and transaction IDs the engines may remember in total
