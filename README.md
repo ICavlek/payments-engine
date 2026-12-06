@@ -203,35 +203,52 @@ cargo fmt --check
 
 Everything here is planned and not yet in the code.
 
-### Configuration (planned)
+### Configuration
 
-Today the program takes only the input path. The tunable knobs control how much work is in flight, so they can be adjusted
-to the machine. Every flag has a default, so
-`cargo run -- transactions.csv > accounts.csv` always works without options.
+All tunable settings live in one validated `Config` (`src/config.rs`). Today it
+is only a type with defaults and validation; reading it from the environment,
+flags and a file is planned (see below), and nothing uses it yet. Every setting
+has a default, so `cargo run -- transactions.csv > accounts.csv` always works
+without options.
 
-| Flag | Default (proposed) | What it controls |
-|---|---|---|
-| `--workers N` | `1` | Number of engines. `1` runs the plain sequential path (the only one available until phase 2). Higher values shard clients across N workers. |
-| `--batch-size N` | `4096` | Rows per batch sent to a worker. Larger batches reduce channel overhead but increase latency and memory. |
-| `--channel-capacity N` | `4` | Batches buffered per worker. When a channel is full the reader blocks, which gives backpressure. |
+| Setting | Default | Range | What it controls |
+|---|---|---|---|
+| `shards` | `4` | 1 to 1,024 | Partitions of clients. Each shard owns an engine and a bounded channel. One shard behaves like the sequential engine. |
+| `worker_threads` | CPUs available to the process | 1 to 256 | Threads that run the shard tasks. Separate from `shards`, so many shards can share few threads. |
+| `batch_size` | `4096` | 1 to 1,000,000 | Rows read per chunk before it is split between the shards. Larger chunks reduce channel overhead but raise latency and memory. |
+| `channel_capacity` | `4` | 1 to 1,024 | Batches queued per shard. When a channel is full the reader waits, which gives backpressure. |
+| `max_tracked_transactions` | `50,000,000` | 1 to 4,294,967,295 | Most deposits and transaction IDs the engines may remember in total. |
 
-Zero or absurd values are rejected at startup with a clear error.
+A value outside its range is rejected at startup with a message naming the
+setting, the value and the allowed range, for example
+`batch_size must be between 1 and 1000000, got 0`.
+
+Planned: settings are layered, from lowest to highest priority: defaults, an
+optional TOML file given with `--config` (or `PAYMENTS_CONFIG`; there is no
+implicit lookup), environment variables such as `PAYMENTS_SHARDS` (a Kubernetes
+`ConfigMap` fits here), and command-line flags. Unknown keys in the file are an
+error, so a typo cannot go unnoticed.
 
 In-flight memory is bounded and can be calculated up front:
 
 ```
-workers x channel_capacity x batch_size x size_of::<Transaction>()
+shards x channel_capacity x batch_size x size_of::<Transaction>()
 ```
 
-With the defaults and 8 workers that is about 3 MB (a `Transaction` is roughly
-24 bytes; to be measured).
+With the defaults that is about 1.5 MB (a `Transaction` is roughly 24 bytes; to
+be measured).
 
-**What is not configurable.** The deposit map used to resolve disputes grows
-with the number of distinct deposits, not with a setting. It cannot be capped
-without breaking correctness: if old deposits were evicted, a later dispute on
-one of them would be ignored. Reaching a limit would have to fail loudly, never
-evict silently. The real options are spilling it to an external store keyed by
-transaction ID, or sharding across machines (see [Scaling](#scaling-where-this-goes-next)).
+**The tracked-transaction limit.** The deposit map and the set of used
+transaction IDs grow with the number of transactions, not with a setting, so
+the limit counts entries as a stand-in for memory (roughly the count times the
+cost per entry, which is still to be measured, plus headroom for the hash map
+doubling when it grows). It is meant to be shared by all shards through one
+counter, so a hot shard does not hit its share early. When it is reached the
+run must stop with a clear error before the process is killed for lack of
+memory. It must never evict entries: forgetting a deposit would make a later
+dispute wrong, and forgetting an ID would let a resend debit a client twice.
+The safe forms of eviction, a cache in front of an external store, are
+described under [Beyond a toy](#beyond-a-toy-what-real-services-change).
 
 ### Benchmarks (planned)
 
