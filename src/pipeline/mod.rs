@@ -3,6 +3,7 @@ use std::io::Read;
 use tracing::warn;
 
 use crate::config::Config;
+use crate::domain::Transaction;
 use crate::engine::Engine;
 use crate::error::AppError;
 use crate::input::{IdError, IdRegistry, read_transactions};
@@ -28,24 +29,9 @@ pub fn process_stream<R: Read>(input: R, config: &Config) -> Result<(Engine, Rep
         let record = index as u64 + 1;
         match row {
             Ok(transaction) => {
-                if transaction.kind.takes_amount() {
-                    match ids.admit(transaction.tx) {
-                        Ok(()) => {}
-                        Err(IdError::Duplicate) => {
-                            report.skipped += 1;
-                            warn!(
-                                record,
-                                client = transaction.client,
-                                tx = transaction.tx,
-                                error = %IdError::Duplicate,
-                                "transaction rejected"
-                            );
-                            continue;
-                        }
-                        Err(fatal) => return Err(fatal.into()),
-                    }
+                if admit(&mut ids, &mut report, record, &transaction)? {
+                    apply(&mut engine, &mut report, record, transaction);
                 }
-                apply(&mut engine, &mut report, record, transaction);
             }
             Err(error) => {
                 report.skipped += 1;
@@ -54,6 +40,34 @@ pub fn process_stream<R: Read>(input: R, config: &Config) -> Result<(Engine, Rep
         }
     }
     Ok((engine, report))
+}
+
+/// Whether a row goes on to an engine. A repeated transaction ID is warned
+/// about and dropped. Running out of room for IDs stops the whole run.
+fn admit(
+    ids: &mut IdRegistry,
+    report: &mut Report,
+    record: u64,
+    transaction: &Transaction,
+) -> Result<bool, AppError> {
+    if !transaction.kind.takes_amount() {
+        return Ok(true);
+    }
+    match ids.admit(transaction.tx) {
+        Ok(()) => Ok(true),
+        Err(IdError::Duplicate) => {
+            report.skipped += 1;
+            warn!(
+                record,
+                client = transaction.client,
+                tx = transaction.tx,
+                error = %IdError::Duplicate,
+                "transaction rejected"
+            );
+            Ok(false)
+        }
+        Err(fatal) => Err(fatal.into()),
+    }
 }
 
 #[cfg(test)]
