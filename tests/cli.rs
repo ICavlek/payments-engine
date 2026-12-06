@@ -170,6 +170,19 @@ fn amount_on_a_dispute_style_row_is_ignored_with_a_warning() {
 }
 
 #[test]
+fn file_without_a_header_fails_instead_of_losing_its_first_row() {
+    let output = run("no_header.csv");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("missing or unexpected header")
+    );
+}
+
+#[test]
 fn bad_rows_are_warned_about_and_valid_rows_still_processed() {
     let output = run("bad_rows.csv");
     let stdout = String::from_utf8(output.stdout).unwrap();

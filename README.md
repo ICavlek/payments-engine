@@ -34,6 +34,10 @@ never dropped silently.
 
 Input columns: `type, client, tx, amount`. Whitespace around fields is
 accepted, and `dispute`, `resolve` and `chargeback` rows may omit the amount.
+The first line must be a header naming all four columns (in any order). A file
+without one is refused before anything is processed, because its first
+transaction would otherwise be read as the header and lost. An empty file
+produces a header-only output.
 
 Output columns: `client, available, held, total, locked`. Amounts are printed
 with exactly four decimals and rows are sorted by client ID, which makes the
@@ -91,7 +95,8 @@ Dependencies are common crates: `csv` and `serde` for input, `thiserror` and
 - Logging uses `tracing` and goes to stderr. `RUST_LOG` controls the level and
   defaults to `info`.
 - Exit codes: `0` when the file was processed, even if some rows were skipped;
-  `1` for a fatal error such as an unreadable file; `2` for a usage error.
+  `1` for a fatal error such as an unreadable file or a missing header; `2` for
+  a usage error.
 
 ## Assumptions
 

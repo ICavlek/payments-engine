@@ -10,6 +10,10 @@ pub enum AppError {
     Io(#[from] std::io::Error),
     #[error("CSV error: {0}")]
     Csv(#[from] csv::Error),
+    #[error(
+        "missing or unexpected header: the first line must name the columns type, client, tx and amount"
+    )]
+    InvalidHeader,
     #[error(transparent)]
     Account(#[from] AccountError),
 }
