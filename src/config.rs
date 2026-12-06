@@ -14,7 +14,7 @@ const TRACKED_TRANSACTIONS: Bounds = Bounds {
 
 const DEFAULT_SHARDS: usize = 4;
 const DEFAULT_BATCH_SIZE: usize = 4_096;
-const DEFAULT_CHANNEL_CAPACITY: usize = 4;
+const DEFAULT_CHANNEL_CAPACITY: usize = 64;
 const DEFAULT_MAX_TRACKED_TRANSACTIONS: u64 = 50_000_000;
 const DEFAULT_PREALLOCATE_TRACKED_TRANSACTIONS: u64 = DEFAULT_MAX_TRACKED_TRANSACTIONS;
 const DEFAULT_PREALLOCATE_MAPS_SIZE: u64 = 29_360_128;
@@ -46,7 +46,10 @@ pub struct Config {
     pub worker_threads: usize,
     /// Rows read per chunk before it is split between the shards.
     pub batch_size: usize,
-    /// Batches queued per shard before the reader has to wait.
+    /// Batches queued per shard before the reader has to wait. A deeper queue
+    /// lets a busy shard fall behind for a while without stalling the reader
+    /// and, through it, the idle shards. With the defaults at most
+    /// 4 x 64 x 4,096 = about a million rows are queued, roughly 25 MB.
     pub channel_capacity: usize,
     /// Most deposits and transaction IDs the engines may remember in total.
     pub max_tracked_transactions: u64,
@@ -144,7 +147,7 @@ mod tests {
 
         assert_eq!(config.shards, 4);
         assert_eq!(config.batch_size, 4_096);
-        assert_eq!(config.channel_capacity, 4);
+        assert_eq!(config.channel_capacity, 64);
         assert_eq!(config.max_tracked_transactions, 50_000_000);
         assert_eq!(config.preallocate_tracked_transactions, 50_000_000);
         assert_eq!(config.preallocate_maps_size, 29_360_128);
