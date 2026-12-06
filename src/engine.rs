@@ -79,6 +79,12 @@ impl Engine {
         Ok(engine)
     }
 
+    /// Hands the accounts over, for example to merge the results of several
+    /// engines once their work is done.
+    pub fn into_accounts(self) -> impl Iterator<Item = (ClientId, Account)> {
+        self.accounts.into_iter()
+    }
+
     pub fn accounts(&self) -> impl Iterator<Item = (ClientId, &Account)> {
         self.accounts
             .iter()
@@ -258,6 +264,38 @@ mod tests {
         assert!(results[..4].iter().all(Result::is_ok));
         assert_eq!(balance(&engine, 1), (amount("1.5"), amount("1.5")));
         assert_eq!(balance(&engine, 2), (amount("2.0"), amount("2.0")));
+    }
+
+    #[test]
+    fn an_engine_can_be_moved_to_another_thread() {
+        fn assert_send<T: Send>() {}
+
+        assert_send::<Engine>();
+    }
+
+    #[test]
+    fn into_accounts_hands_over_every_account_including_a_locked_negative_one() {
+        let mut engine = engine_with_deposit(1, 1, "10");
+        for row in [
+            tx(TransactionKind::Withdrawal, 1, 2, Some("8")),
+            tx(TransactionKind::Dispute, 1, 1, None),
+            tx(TransactionKind::Chargeback, 1, 1, None),
+            tx(TransactionKind::Deposit, 2, 3, Some("5")),
+        ] {
+            engine.process(row).unwrap();
+        }
+
+        let mut accounts: Vec<_> = engine.into_accounts().collect();
+        accounts.sort_by_key(|&(client, _)| client);
+
+        assert_eq!(accounts.len(), 2);
+        let (first, locked) = accounts[0];
+        assert_eq!(first, 1);
+        assert!(locked.is_locked());
+        assert_eq!(locked.available().to_string(), "-8.0000");
+        let (second, open) = accounts[1];
+        assert_eq!(second, 2);
+        assert_eq!(open.available(), amount("5"));
     }
 
     #[test]
