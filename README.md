@@ -101,46 +101,6 @@ client,available,held,total,locked
 | 6 | Merge | Joins the shards, collects their accounts, adds up the counts, sorts by client | `pipeline/mod.rs` | |
 | 7 | Writer | Writes the accounts as CSV, once | `output.rs` | |
 
-Around the pipeline:
-
-| Part | Code |
-|---|---|
-| Command line, and building the validated settings from flags, environment and file | `cli.rs`, `config.rs` |
-| Logging setup | `telemetry.rs` |
-| Building the runtime, running the pipeline, writing the result | `app.rs`, `main.rs` |
-| `Amount`, `Account`, `Transaction`: plain values with no dependency on the rest | `domain/` |
-| The plain one-engine loop, kept as the reference the sharded run is tested against | `process_sequential` in `pipeline/mod.rs` |
-| `AppError` | `error.rs` |
-
-A client always maps to the same shard, through a deterministic hash, so its rows
-reach that shard in file order and are applied in that order. The shards share
-nothing, so there are no locks. Nothing is written until every shard has
-finished, so a failure leaves no partial output.
-
-Dependencies point one way: `domain` depends on nothing in the crate, `input`,
-`engine` and `output` depend on `domain`, and `pipeline` ties them together.
-`main.rs`, `cli.rs`, `telemetry.rs` and `app.rs` form the binary on top of the
-library, so the library holds no command-line or logging-setup code.
-
-Types carry the invariants. `Amount` is a fixed-point number whose parser
-rejects negative input (a balance can still go negative after a dispute, see
-[Behaviour](#behaviour)), `ClientId` and `TxId` are `u16` and `u32`, and the
-engine and the account only change state through methods that check for overflow
-and insufficient funds and leave everything unchanged when they fail.
-
-### Errors and logging
-
-- Library errors are typed (`thiserror`). `AppError` covers failures that stop
-  a run (I/O, CSV, account arithmetic). `main` uses `anyhow` for context.
-- A row that cannot be parsed, or that the engine rejects, is logged as a
-  `WARN` with its record number (and client and tx when known), counted, and
-  skipped. The run continues.
-- Logging uses `tracing` and goes to stderr. `RUST_LOG` controls the level and
-  defaults to `info`.
-- Exit codes: `0` when the file was processed, even if some rows were skipped;
-  `1` for a fatal error such as an unreadable file or a missing header; `2` for
-  a usage error.
-
 ## Behaviour
 
 Where the specification is silent, the rules below are our choices. The ones
