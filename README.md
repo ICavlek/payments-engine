@@ -323,6 +323,11 @@ choice, and are described there as well.
   at about two million rows a second on the machine used, and handing rows to
   the shards costs more than applying them. The shards pay off only if applying
   a row becomes slow. See [Measured results](#measured-results).
+- **Parsing allocates more than it needs to.** Reading a row costs about 7 small
+  allocations, most of them from asking the CSV library to trim each field, and
+  2 more per amount. Two independent reviews measured it. It was left as it is on
+  purpose: the code stays short and readable, which the specification ranks above
+  speed. The fix is known and described in [docs/findings.md](docs/findings.md).
 - **Rejected rows are logged one by one.** An input where most rows are rejected
   is slow, and writes a line for each. See the measurement above and the remedy
   in [docs/left-out.md](docs/left-out.md).
@@ -381,4 +386,4 @@ are about correctness, the rest follow from them. The reasoning for each is in
 | 6 | Clean shutdown | It relies on one `drop` line and ignores signals | The reader owns the senders, a shard's panic is reported, drain on SIGTERM | [left out](docs/left-out.md) |
 | 7 | Hot clients | One client is one shard | Group persistence, isolate its shard, detect it with metrics | [hot clients](docs/hot-clients.md) |
 | 8 | Benchmarks | Only one-off runs exist | A generator and Criterion, skewed traffic, a latency test once the services are known | [left out](docs/left-out.md) |
-| 9 | A faster reader | Parsing is the limit | A borrowed amount parse, a cheaper ID check | [left out](docs/left-out.md) |
+| 9 | A faster reader | Parsing is the limit | A borrowed amount parse, a cheaper ID check | [left out](docs/left-out.md), [finding 1](docs/findings.md) |
