@@ -383,31 +383,53 @@ cargo fmt --check
   once at the end.
 - **No persistence.** State lives in memory for the length of one run.
 
+## Measured results
+
+There is no benchmark harness. These are one-off runs of the release build on
+one laptop, each run once, on generated files that are not part of the
+repository, so read the figures as orders of magnitude, not as precise values.
+Every pair of runs below produced byte-identical output.
+
+| Input | Setting | Time | Memory |
+|---|---|---|---|
+| 1,000,000 rows, 10,000 clients, 60% deposits, 30% withdrawals, 10% dispute-style | 1 shard, default reservations | 0.68 s | 1.19 GB |
+| | 4 shards, default reservations | 0.92 s | 1.21 GB |
+| | 8 shards, default reservations | 0.87 s | 1.23 GB |
+| | 4 shards, reservations off | 0.80 s | 80 MB |
+| 5,000,000 rows, all for one client (70% deposits, 30% withdrawals) | 1 shard, reservations off | 2.25 s | 216 MB |
+| | 4 shards, reservations off | 2.22 s | 216 MB |
+| 10,000,000 rows, 10,000 clients, 97% applied | 1 shard, reservations off | 4.73 s | 429 MB |
+| | 4 shards, reservations off | 6.20 s | 593 MB |
+| | 4 shards, default reservations | 6.97 s | 1.20 GB |
+| 5 rows (the example from the specification) | defaults | 0.02 s | 105 MB |
+| 10,000,000 rows, 82% rejected because every account was locked | 1 shard, reservations off | 25 s | |
+| | 4 shards, reservations off | 50 s | |
+
+What they show:
+
+- **Sharding does not speed up an in-memory run.** Parsing is the limit, at about
+  two million rows a second, and four shards were 15 to 30% slower than one: the
+  handoff between the reader and the shards costs more than applying a row. It is
+  built for the case where applying a row involves a slow call, which was not
+  measured here.
+- **One busy client does not stall the pipeline.** With all rows on one account,
+  three of the four shards sat idle and the run took the same time as with one
+  shard.
+- **The default reservations cost resident memory.** Rows land at random places
+  in a table, so a run touches nearly every page of what was reserved. They are
+  the price of failing at startup instead of mid-run, and they can be turned off.
+- **Logging every rejected row is the most expensive thing the program does.**
+  The last two rows wrote about 1.3 GB of warnings, and four shards doubled the
+  time, because they share the log output. Plain warnings were kept on purpose,
+  and rate limiting is listed under
+  [Beyond a toy](#beyond-a-toy-what-real-services-change).
+
+A generator for repeatable inputs and a Criterion harness were left out by
+choice, and are described there as well.
+
 ## Roadmap
 
 Everything here is planned and not yet in the code.
-
-### Benchmarks (planned)
-
-A deterministic generator will produce inputs of a chosen size (for example
-one million rows), with uniform or skewed client traffic, and a Criterion
-harness will compare the plain sequential loop with the sharded pipeline for
-different shard counts, in rows per second. Every benchmark first checks that
-its output equals the sequential output, so a faster but wrong version is never
-reported.
-
-Processing a row in memory costs nanoseconds, so parsing and I/O dominate.
-Sharding may show little or no gain here, and can be slower on small inputs
-because of routing and channel overhead. The numbers will be reported as they
-come out.
-
-Skewed traffic matters: all rows of a client go through one shard, so a few
-very busy clients keep one shard working while the others idle. A uniform
-generator would hide this.
-
-A latency benchmark, with remote calls in the execution path, is deliberately
-left out. It is only meaningful once we know which services are called and where
-the time goes (see [Beyond a toy](#beyond-a-toy-what-real-services-change)).
 
 ### Scaling: where this goes next
 
