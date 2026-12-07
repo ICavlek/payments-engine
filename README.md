@@ -359,6 +359,11 @@ cargo fmt --check
   an extra argument, an unreadable file, `--help`, and the configuration layers
   (environment, flags and a TOML file).
 
+## Other
+
+The AI prompts used to build this are stored in
+[docs/payments-engine-prompts.md](docs/payments-engine-prompts.md).
+
 ## Roadmap
 
 Built: the sequential reference loop and the sharded pipeline (see
