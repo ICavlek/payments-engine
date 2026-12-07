@@ -103,43 +103,47 @@ client,available,held,total,locked
 
 ## Behaviour
 
-Where the specification is silent, the rules below are our choices. The ones
-most likely to matter are listed again in
-[Open decisions to confirm](#open-decisions-to-confirm).
+Where the specification is silent, the rules below are our choices. Those tagged
+D1 to D12 are the ones that could change the output; their risks, and who should
+confirm them, are in [Open decisions to confirm](#open-decisions-to-confirm).
 
 **Accounts and amounts**
 - An account is created by the first successful deposit. A rejected row never
   creates or changes an account.
 - A deposit or withdrawal needs an amount above zero, with at most four
   decimals. Zero, negative and over-precise amounts are rejected, never
-  rounded.
+  rounded (D4, D9).
 - The largest amount is about 922,337,203,685,477.5807. A deposit that would
   overflow `available` or `total` is rejected, so every account can always be
-  written to the output.
+  written to the output (D10).
 - Type names are lowercase, as in the specification. Rows are assumed to be in
   chronological order.
 - A row with more than four fields is read with the extra fields ignored, so a
   decimal comma, as in `1,5`, is read as an extra column and the amount is `1`.
   A row with fewer fields is accepted only where the missing ones are not
   needed: a dispute, resolve or chargeback may omit the amount, a deposit or
-  withdrawal may not.
+  withdrawal may not (D12).
+- A row that cannot be parsed is logged with its record number and skipped, and
+  the run goes on. The exit code is still 0 (D11).
 - Transaction IDs are unique across deposits and withdrawals. A repeated ID is
   rejected, which protects against a partner resending a row. The first
   appearance of an ID consumes it, even if that row is itself rejected, because
-  the specification says IDs are globally unique, so any second use is wrong.
+  the specification says IDs are globally unique, so any second use is wrong
+  (D3).
 
 **Deposit and withdrawal**
 - A deposit adds to `available` and `total` and is remembered so it can be
   disputed.
 - A withdrawal needs enough `available` funds, otherwise it fails and changes
   nothing. A withdrawal for a client with no account is rejected as "client has
-  no account".
+  no account" and creates none, because it usually means the feed is incomplete
+  or out of order (D5).
 
 **Dispute, resolve and chargeback**
 - They refer to an earlier deposit by ID and carry no amount. If one has an
   amount anyway, it is ignored with a warning and the deposit's own amount is
-  used.
-- Only deposits can be disputed, and only by the client that owns them. An
+  used (D8).
+- Only deposits can be disputed (D2), and only by the client that owns them. An
   unknown transaction or another client's transaction is rejected, and no
   account is created. With several shards, a dispute that names another
   client's transaction goes to its own client's shard and is reported as an
@@ -148,9 +152,9 @@ most likely to matter are listed again in
 - A dispute holds the full deposit: `available` falls and `held` rises, and
   `total` is unchanged. If part of the deposit was already withdrawn,
   `available` becomes negative: the client owes the money if the dispute is
-  lost.
+  lost (D6).
 - A resolve releases the held funds and returns the deposit to its normal state,
-  so it can be disputed again. It needs the deposit to be under dispute.
+  so it can be disputed again (D7). It needs the deposit to be under dispute.
 - A chargeback needs the deposit to be under dispute. It removes the held
   funds (`held` and `total` both fall), locks the account and forgets the
   deposit. Otherwise it is rejected and the account is not locked.
@@ -158,33 +162,30 @@ most likely to matter are listed again in
 **Locked accounts**
 - A locked account is frozen: every later row for it, of any type, is rejected
   with a warning and changes nothing. Funds that were under dispute on another
-  deposit at the time of the chargeback stay held.
+  deposit at the time of the chargeback stay held (D1).
 
 ## Open decisions to confirm
 
 The specification leaves these points open, and each could change the output.
-A decision stays **open** until the right side confirms it. **Provider** is the
-partner who sends us the CSV; **Consumer** is whoever reads our output
-(accounting, risk, the next service).
+Our choice for each is in [Behaviour](#behaviour), tagged with its ID. A decision
+stays **open** until the right side confirms it. **Provider** is the partner who
+sends us the CSV; **Consumer** is whoever reads our output (accounting, risk, the
+next service).
 
-| ID | Situation and our choice | Risk if wrong | Ask | Status |
-|----|--------------------------|---------------|-----|--------|
-| D1 | Locked account: every later row is rejected | Rows the consumer expects are skipped | Consumer (risk) | open |
-| D2 | Dispute names a withdrawal: rejected, only deposits can be disputed | A disputed withdrawal is ignored | Provider | open |
-| D3 | Repeated transaction ID: rejected, even across deposits and withdrawals, and the first use consumes the ID | A valid row that reuses an ID is lost | Provider | open |
-| D4 | Zero amount: rejected, creates no account | A zero row the provider counts is skipped | Provider | open |
-| D5 | Withdrawal for an unknown client: rejected, no account created (the spec says "create a new record") | An empty row is missing from the output | Consumer | open |
-| D6 | Dispute after a partial withdrawal: full deposit held, `available` may go negative | Balances differ from the consumer's model | Consumer (accounting) | open |
-| D7 | Dispute after a resolve: allowed again | A second dispute is applied where it is not wanted | Provider | open |
-| D8 | Amount on a dispute, resolve or chargeback row: ignored with a warning | The provider meant a partial amount | Provider | open |
-| D9 | More than four decimals: rejected, not rounded | A row the provider considers valid is skipped | Provider | open |
-| D10 | Balance beyond about 922 trillion: the deposit is rejected | A very large deposit is refused | Consumer | open |
-| D11 | Row that cannot be parsed: warned and skipped, the run exits 0 | Operators miss a failing run | Consumer (operations) | open |
-| D12 | Row with more than four fields: the extra fields are ignored, so a decimal comma is read as an extra column | An amount is read smaller than meant | Provider | open |
-
-On D5: a withdrawal from an account that does not exist usually means the feed
-is incomplete or out of order, so we reject it and warn instead of creating an
-empty client.
+| ID | Situation | Risk if wrong | Ask | Status |
+|----|-----------|---------------|-----|--------|
+| D1 | A locked account receives more rows | Rows the consumer expects are skipped | Consumer (risk) | open |
+| D2 | A dispute names a withdrawal | A disputed withdrawal is ignored | Provider | open |
+| D3 | A transaction ID repeats | A valid row that reuses an ID is lost | Provider | open |
+| D4 | An amount of zero | A zero row the provider counts is skipped | Provider | open |
+| D5 | A withdrawal for a client with no account (the spec says "create a new record") | An empty row is missing from the output | Consumer | open |
+| D6 | A dispute after part of the deposit was withdrawn | Balances differ from the consumer's model | Consumer (accounting) | open |
+| D7 | A dispute after a resolve | A second dispute is applied where it is not wanted | Provider | open |
+| D8 | An amount on a dispute, resolve or chargeback row | The provider meant a partial amount | Provider | open |
+| D9 | More than four decimals | A row the provider considers valid is skipped | Provider | open |
+| D10 | A balance beyond about 922 trillion | A very large deposit is refused | Consumer | open |
+| D11 | A row that cannot be parsed | Operators miss a failing run | Consumer (operations) | open |
+| D12 | A row with more than four fields | An amount is read smaller than meant | Provider | open |
 
 When a decision is confirmed, set its status to `confirmed (who, date)`. If it
 changes, update the code, its test and this table together.
