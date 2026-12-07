@@ -242,8 +242,8 @@ message naming the limit and the setting to raise, and no output: a partial
 result would look complete. A repeated ID does not count against the limit. The
 deposit records are bounded by the same number, since every deposit has an ID,
 and the accounts by the 65,536 possible client IDs. Nothing is ever evicted;
-the safe forms of eviction are described under
-[Beyond a toy](#beyond-a-toy-what-real-services-change).
+the safe forms of eviction are described in
+[docs/real-services.md](docs/real-services.md).
 
 **Reserving memory up front.** At startup the ID registry reserves
 `preallocate_tracked_transactions` IDs, and each engine reserves its share of
@@ -299,8 +299,7 @@ What they show:
 - **Logging every rejected row is the most expensive thing the program does.**
   The last two rows wrote about 1.3 GB of warnings, and four shards doubled the
   time, because they share the log output. Plain warnings were kept on purpose,
-  and rate limiting is listed under
-  [Beyond a toy](#beyond-a-toy-what-real-services-change).
+  and rate limiting is listed in [docs/left-out.md](docs/left-out.md).
 
 A generator for repeatable inputs and a Criterion harness were left out by
 choice, and are described there as well.
@@ -320,8 +319,8 @@ choice, and are described there as well.
   the shards costs more than applying them. The shards pay off only if applying
   a row becomes slow. See [Measured results](#measured-results).
 - **Rejected rows are logged one by one.** An input where most rows are rejected
-  is slow, and writes a line for each. See the measurement and the remedy under
-  [Beyond a toy](#beyond-a-toy-what-real-services-change).
+  is slow, and writes a line for each. See the measurement above and the remedy
+  in [docs/left-out.md](docs/left-out.md).
 - **One client is one shard.** Its rows are applied one after another, in order.
   Five million rows for a single account ran in the same time with 1 and with 4
   shards, so the idle shards cost nothing, and the reader was the limit.
@@ -357,180 +356,19 @@ cargo fmt --check
 
 ## Roadmap
 
-Built: the sequential reference loop and the sharded pipeline described under
-[Architecture](#architecture). Everything below is not built, either by choice
-or because it depends on knowing the real services around the engine.
+Built: the sequential reference loop and the sharded pipeline (see
+[Architecture](#architecture)). Not built, most important first. The first rows
+are about correctness, the rest follow from them. The reasoning for each is in
+[docs/](docs/).
 
-### Left out on purpose
-
-- **A benchmark harness.** A generator of repeatable inputs, uniform and skewed
-  so that a few clients are very busy, and a Criterion harness comparing the
-  sequential loop with the sharded pipeline for several shard counts, checking
-  first that their output is identical. Today there are only the one-off runs
-  under [Measured results](#measured-results). A latency benchmark, with remote
-  calls in the execution path, only makes sense once we know which services are
-  called and where the time goes, so it is not simulated.
-- **A tighter shutdown.** The channels close when the reader's senders are
-  dropped, which is the right end-of-input signal, but it relies on one
-  `drop(senders)` line. Passing the senders to `route` by value would close them
-  on every exit path, including an early error. A shard that panics should have
-  its message in the error, and the tests should run under a timeout so that a
-  hang fails loudly. A server also needs signal handling: stop reading, let the
-  shards drain, take a snapshot, and abort whatever is not finished at a
-  deadline.
-- **Fewer warnings for rejected rows.** Every rejected row is logged. A file
-  where most rows are rejected writes a line for each, which was the slowest
-  case measured. Logging the first few per reason and counting the rest, with
-  the counts as metrics, would keep it fast and still never silent.
-- **A faster reader.** Parsing is the limit. The amount is parsed through two
-  small allocations per row, which a borrowed parse would avoid, and the ID
-  check is a hash insert per row. Parsing on several threads is possible, but it
-  must put the rows back in order before the ID check.
-
-### Beyond a toy: what real services change
-
-The sharded pipeline gives the right shape for scaling: state is partitioned by
-client, each client has a single writer, queues are bounded and tasks are
-cheap. Executing transactions against Redis, SQL or other services changes the
-following, in order of importance.
-
-1. **Separate the decision from its effect.** `Engine::process` changes the
-   in-memory state immediately. With a remote store, a failed or timed-out call
-   would leave memory ahead of the durable record. The usual fix is to make
-   `process` return an event, record the event durably, and only then apply it
-   to the state.
-2. **Head-of-line blocking.** One task per shard serves its clients one row at a
-   time, so a slow call for one client delays every client on that shard. More
-   shards help. Better is concurrency inside a shard: different clients in
-   flight, the same client strictly in order.
-3. **Durability and recovery.** State lives in memory today. A real deployment
-   rebuilds it by replaying an append-only log (for example one partition per
-   shard). Input offsets may only be committed after the rows are durably
-   applied, which needs an acknowledgement path from the shards back to the
-   reader.
-4. **Failures and idempotency.** Timeouts, retries with backoff, poison rows
-   and a dead-letter queue. Retries mean the same row can arrive twice, so
-   every effect must be idempotent.
-5. **Global checks move to the store.** Transaction ID uniqueness (decision D3)
-   becomes an atomic insert in the store, such as a unique key in SQL or
-   `SET NX` in Redis, with the in-process registry acting as a cache. It also
-   works with several readers, which the in-process registry cannot do alone.
-6. **Measure with the real services.** A latency benchmark is only meaningful
-   once we know which services are called and where the time goes, so it is
-   not simulated here. Hot clients cap throughput at 1 / call latency, so the
-   benchmark must use skewed traffic.
-7. **Observability.** Per-shard queue depth, lag, rejection counts by reason
-   (exposed as metrics for alerting), and a correlation ID on every row.
-
-#### Hot clients: what we would see and what to do
-
-Per-client order means one client can only be served one row after another, so
-a client that sends most of the traffic limits the whole run. Illustrative
-numbers, to be replaced by measurements:
-
-- **What we would see (dashboards).** One shard's queue sits near its capacity
-  while the others are almost empty. Time spent by the reader blocked on a full
-  channel rises. Total throughput settles at about the hot shard's rate divided
-  by its share of the traffic. Rows per shard show the imbalance, and an alert
-  on the ratio of the busiest shard to the average catches it early.
-- **First question: a hot shard or a hot client?** If many clients collide on
-  one shard, a better hash, more shards or moving whole clients to quieter
-  shards helps. If one client dominates, no number of shards helps, because
-  that client always maps to one shard and its rows must stay in order.
-- **Remedies for a dominant client, most effective first.**
-  1. *Decide in memory, persist in groups.* The shard keeps the client's state
-     in memory, so row k+1 depends on the balance after row k, not on row k
-     being stored. Decisions run at memory speed and results are written in
-     groups (for example 1,000 rows per call), with the next group being
-     decided while the last one is written. With a 5 ms call, per-row
-     round trips give about 100 to 200 rows per second for this client, and
-     groups of 1,000 rows give orders of magnitude more. This needs the shard to
-     be the only writer, and acknowledgements and offsets to be committed only
-     after a group is durable.
-  2. *Isolate it.* Pin the client to its own shard through a routing table. It
-     does not make that client faster, but it stops its full queue from
-     blocking the reader and starving the other shards.
-  3. *Fewer, larger calls.* Carry several rows per request and cache reads.
-  4. *Change the account model.* Split a hot account into sub-balances, with a
-     rule for reconciling them. This changes what "available" means, so it is a
-     business decision.
-  5. *A bigger machine.* Helps the serial CPU step only, never time spent
-     waiting for the network.
-- **Make rebalancing cheap.** Use a deterministic hash of the client ID, not
-  `client % N`, and a fixed number of logical partitions (for example 256)
-  mapped onto the shard tasks. Rebalancing then moves whole partitions, and
-  going from 4 to 8 tasks does not reshuffle every client.
-
-Other items stay: disputes that arrive before their transaction (a pending
-store with a TTL), spilling the deposit map to an external store (a cache in
-front of the store, never plain eviction), and transfers between clients that
-span two shards.
-
-#### Thousands of concurrent TCP streams
-
-What "thousands of streams" means is open. If each stream is its own job, one
-pipeline per connection is overkill. If all streams feed one shared ledger, the
-shape of the sharded pipeline carries over: many readers can each hold a clone of
-the same senders, a full channel makes a reader wait, and that waiting reaches
-the socket through TCP flow control, so a slow shard slows the senders instead of
-filling memory.
-
-What would have to change:
-
-- **An async reader.** The reader takes a synchronous `Read`. Sockets need an
-  async one, which is where an async CSV reader earns its place, because
-  thousands of connections cannot each hold a thread.
-- **The ID check.** One reader sees every row in file order. With many streams,
-  uniqueness needs a shared structure or the store's unique key, and "first
-  appearance consumes the ID" becomes "whoever arrives first", which is not
-  reproducible.
-- **Shards that outlive a call.** `process_stream` builds its engines and drops
-  them when the input ends. A server keeps them running across inputs.
-- **What "final state" means.** Streams end at different times, so the output
-  becomes a snapshot or a query.
-- **Ordering.** Only within one stream. Rows for one client from two streams have
-  no defined order.
-- **Limits per connection:** a buffer size, timeouts for slow or stalled clients,
-  and a cap on connections.
-- **The reservations.** The defaults that suit one large run would be far too
-  large for many small ones.
-
-#### Running in production: failure and failover
-
-A single pod holding all the state is a single point of failure, and the answer
-depends on the input.
-
-**A batch job (a file in, a file out), which is what this is.** A crash loses
-nothing: the output is only written at the end, and until then no external effect
-has happened. Recovery is to run the whole job again, since the input does not
-change, for example as a Kubernetes `Job` with a retry limit. The output should be
-written under a temporary name and renamed when complete. For a very long job,
-checkpoints (a position in the input and a snapshot of the state) are an
-optimisation.
-
-**A long-running service reading a stream, with real side effects:**
-
-| What goes wrong | Consequence | Usual mitigation |
-|---|---|---|
-| The pod crashes mid-batch | Memory is lost, and we do not know which rows were applied | A durable log as input, for example a topic partitioned by client. Commit the offset only after the rows are durably applied, and resume from it |
-| A restart replays rows already applied | Double debits | Every effect idempotent, keyed by the transaction ID. The ID registry is the in-memory form of this |
-| Two pods work on the same clients | Split brain: both apply, and the order is lost | One owner per partition, with a fencing token so that a stale pod's writes fail |
-| A backup pod sits idle | Wasted, and no help on the same keys | Several pods sharing the partitions. When one dies its partitions move to the others within seconds |
-| State must be rebuilt | Slow start | A snapshot plus replay of the log's tail, or state kept in the store |
-| A call to a service fails | A stuck transaction | Retries with backoff, then a dead-letter queue. A business rejection, such as insufficient funds, is deterministic and not retried |
-| A poison row for one client | That client's later rows are blocked, because their order must hold | Park that client and alert, without blocking the others |
-
-Two points that are easy to get wrong:
-
-- **The mapping survives a restart, the state does not.** `shard_of` is a pure
-  function, so after a restart with the same shard count a client lands on the
-  same shard. Its balance does not come back by itself. And the mapping holds
-  only while the shard count is fixed, which is why a fixed number of logical
-  partitions mapped onto the tasks is better than hashing straight to the number
-  of tasks.
-- **Several pods cannot take batches of one partition at once.** A consumer group
-  gives each partition to exactly one consumer. Different clients of one
-  partition can be processed concurrently inside that consumer, the same client
-  in order, and the offset committed is the highest one below which everything is
-  done. Giving clients their own leases and keeping state in a shared store is
-  the heaviest option, and only worth it if skew persists.
+| # | Item | Why it matters | First step | Details |
+|---|---|---|---|---|
+| 1 | Durable state and recovery | State is in memory, so a crash loses it | An append-only log, replayed on restart. Commit input offsets only after rows are durably applied | [real services](docs/real-services.md) |
+| 2 | Decision apart from effect, effects idempotent | A failed remote call leaves memory ahead of the store, and a retry must not apply twice | `process` returns an event. A unique key per transaction ID in the store | [real services](docs/real-services.md) |
+| 3 | Failover | One pod is a single point of failure | Share partitions across pods, with a fencing token and snapshot plus replay | [failover](docs/failover.md) |
+| 4 | Many inputs | One reader and an in-process ID check cannot serve thousands of streams | An async reader, the ID check moved to the store, shards that outlive a call | [TCP streams](docs/tcp-streams.md) |
+| 5 | Observability | A flood of rejections is slow, and nothing is measured | Counters per reason, rate-limited warnings, alerts at the 80% and 95% marks | [left out](docs/left-out.md) |
+| 6 | Clean shutdown | It relies on one `drop` line and ignores signals | The reader owns the senders, a shard's panic is reported, drain on SIGTERM | [left out](docs/left-out.md) |
+| 7 | Hot clients | One client is one shard | Group persistence, isolate its shard, detect it with metrics | [hot clients](docs/hot-clients.md) |
+| 8 | Benchmarks | Only one-off runs exist | A generator and Criterion, skewed traffic, a latency test once the services are known | [left out](docs/left-out.md) |
+| 9 | A faster reader | Parsing is the limit | A borrowed amount parse, a cheaper ID check | [left out](docs/left-out.md) |
