@@ -252,6 +252,78 @@ empty client.
 When a decision is confirmed, set its status to `confirmed (who, date)`. If it
 changes, update the code, its test and this table together.
 
+## Configuration
+
+All tunable settings live in one validated `Config` (`src/config.rs`). Every
+setting has a default, so `cargo run -- transactions.csv > accounts.csv` works
+without any option. The effective configuration is logged once at startup.
+
+| Setting | Default | Range | What it controls |
+|---|---|---|---|
+| `shards` | `4` | 1 to 1,024 | Partitions of clients. Each shard owns an engine and a bounded channel. One shard behaves like the sequential engine. |
+| `worker_threads` | `4` | 1 to 256 | Threads that run the shard tasks. Separate from `shards`, so many shards can share few threads. |
+| `batch_size` | `4096` | 1 to 1,000,000 | Most rows a shard takes from its channel and applies per wake-up. It never waits for this many to arrive. |
+| `channel_capacity` | `64` | 1 to 1,024 | Batches' worth of rows queued per shard, that is `channel_capacity x batch_size` rows, before the reader has to wait. |
+| `max_tracked_transactions` | `50,000,000` | 1 to 4,294,967,295 | Most transaction IDs the engines may remember in total. |
+| `capacity_warning_percent` | `80` | 1 to 94 | Share of that limit at which a warning is logged. A louder one follows at 95%. |
+| `preallocate_tracked_transactions` | `50,000,000` | 0 to the limit | IDs to reserve room for at startup. `0` turns it off. |
+| `preallocate_maps_size` | `29,360,128` | 0 to the limit | Deposit records to reserve room for at startup, in total, split evenly between the shards. `0` turns it off. |
+| `preallocate_accounts` | `65,536` | 0 to 65,536 | Accounts to reserve room for at startup, in each engine. `0` turns it off. |
+
+Each setting has a flag, for example `--shards`, and an environment variable
+with the prefix `PAYMENTS_` in upper case, for example `PAYMENTS_SHARDS`.
+
+**Layers.** From lowest to highest priority: the defaults; an optional TOML file
+given with `--config` (or `PAYMENTS_CONFIG`); environment variables; command-line
+flags. There is no implicit lookup: without `--config` no file is read. A
+Kubernetes `ConfigMap` fits as the file or as environment variables, and none of
+these settings is a secret.
+
+```toml
+shards = 8
+batch_size = 4096
+max_tracked_transactions = 20000000
+preallocate_maps_size = 0
+```
+
+A missing file, invalid TOML, an unknown key, or a value outside its range stops
+the run before any row is read, with exit code 2 and a message naming the
+problem, for example `shards must be between 1 and 1024, got 0`. Nothing falls
+back to a default silently, so a typo or a wrong mount cannot go unnoticed.
+
+**Memory in flight.** Each shard's channel holds `channel_capacity x batch_size`
+rows, so the rows queued are bounded by
+`shards x channel_capacity x batch_size`: about a million rows with the
+defaults, a few tens of megabytes (an item is roughly 32 bytes; not measured).
+
+**Capacity.** The ID registry remembers every transaction ID, and IDs are never
+removed, because forgetting one would let a resend be applied twice. So usage
+only rises, and it has a limit, `max_tracked_transactions`. At
+`capacity_warning_percent` of it one warning is logged, and one error at 95%.
+When a new ID would go beyond the limit, the run stops with exit code 1, a
+message naming the limit and the setting to raise, and no output: a partial
+result would look complete. A repeated ID does not count against the limit. The
+deposit records are bounded by the same number, since every deposit has an ID,
+and the accounts by the 65,536 possible client IDs. Nothing is ever evicted;
+the safe forms of eviction are described under
+[Beyond a toy](#beyond-a-toy-what-real-services-change).
+
+**Reserving memory up front.** At startup the ID registry reserves
+`preallocate_tracked_transactions` IDs, and each engine reserves its share of
+`preallocate_maps_size` deposit records and `preallocate_accounts` accounts.
+There are two reasons. A machine without the memory fails at startup, not hours
+into a run. And the tables never have to double, which briefly needs both the
+old and the new table. The maps default, 29,360,128, is 7/8 of 2^25 slots, so
+each of 4 shards gets 7,340,032, a whole power-of-two table with no rounding
+waste.
+
+The reservation has a measured cost. Rows land at random places in a table, so a
+run touches nearly every page and the reserved memory becomes resident. With the
+defaults a run of a million rows holds about 1.2 GB, against about 80 MB with the
+reservations off, and even a run of five rows holds about 105 MB. The defaults
+are chosen for a deployment that would grow to that size anyway. For small runs,
+set the three reservations to `0`.
+
 ## Testing
 
 ```sh
@@ -286,53 +358,6 @@ cargo fmt --check
 ## Roadmap
 
 Everything here is planned and not yet in the code.
-
-### Configuration
-
-All tunable settings live in one validated `Config` (`src/config.rs`). Today it
-is only a type with defaults and validation; reading it from the environment,
-flags and a file is planned (see below), and nothing uses it yet. Every setting
-has a default, so `cargo run -- transactions.csv > accounts.csv` always works
-without options.
-
-| Setting | Default | Range | What it controls |
-|---|---|---|---|
-| `shards` | `4` | 1 to 1,024 | Partitions of clients. Each shard owns an engine and a bounded channel. One shard behaves like the sequential engine. |
-| `worker_threads` | CPUs available to the process | 1 to 256 | Threads that run the shard tasks. Separate from `shards`, so many shards can share few threads. |
-| `batch_size` | `4096` | 1 to 1,000,000 | Rows read per chunk before it is split between the shards. Larger chunks reduce channel overhead but raise latency and memory. |
-| `channel_capacity` | `4` | 1 to 1,024 | Batches queued per shard. When a channel is full the reader waits, which gives backpressure. |
-| `max_tracked_transactions` | `50,000,000` | 1 to 4,294,967,295 | Most deposits and transaction IDs the engines may remember in total. |
-
-A value outside its range is rejected at startup with a message naming the
-setting, the value and the allowed range, for example
-`batch_size must be between 1 and 1000000, got 0`.
-
-Planned: settings are layered, from lowest to highest priority: defaults, an
-optional TOML file given with `--config` (or `PAYMENTS_CONFIG`; there is no
-implicit lookup), environment variables such as `PAYMENTS_SHARDS` (a Kubernetes
-`ConfigMap` fits here), and command-line flags. Unknown keys in the file are an
-error, so a typo cannot go unnoticed.
-
-In-flight memory is bounded and can be calculated up front:
-
-```
-shards x channel_capacity x batch_size x size_of::<Transaction>()
-```
-
-With the defaults that is about 1.5 MB (a `Transaction` is roughly 24 bytes; to
-be measured).
-
-**The tracked-transaction limit.** The deposit map and the set of used
-transaction IDs grow with the number of transactions, not with a setting, so
-the limit counts entries as a stand-in for memory (roughly the count times the
-cost per entry, which is still to be measured, plus headroom for the hash map
-doubling when it grows). It is meant to be shared by all shards through one
-counter, so a hot shard does not hit its share early. When it is reached the
-run must stop with a clear error before the process is killed for lack of
-memory. It must never evict entries: forgetting a deposit would make a later
-dispute wrong, and forgetting an ID would let a resend debit a client twice.
-The safe forms of eviction, a cache in front of an external store, are
-described under [Beyond a toy](#beyond-a-toy-what-real-services-change).
 
 ### Benchmarks (planned)
 
