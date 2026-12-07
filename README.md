@@ -1,28 +1,28 @@
 # payments-engine
 
-A toy payments engine. It reads a stream of transactions from a CSV file,
-applies them to client accounts and writes the final state of every account
-as CSV to stdout.
+A small payments engine. It reads a stream of transactions from a CSV file
+(deposits, withdrawals, disputes, resolves and chargebacks), applies them to
+client accounts, and writes the final state of every account as CSV.
+
+It is built around three promises:
+
+- **Money is exact.** Amounts are fixed-point integers with checked arithmetic,
+  never floating point.
+- **Nothing is skipped silently.** A row that cannot be applied is logged with
+  its record number and the reason, counted, and the run goes on. A problem that
+  affects the whole run stops it with an error and writes no output.
+- **The shape scales.** Clients are partitioned across shards, each shard owns
+  its state, and a client's rows are always applied in order, so adding shards
+  does not change the answer.
+
+## Usage
 
 ```sh
 cargo run --release -- transactions.csv > accounts.csv
 ```
 
-Warnings and the final summary go to **stderr**, so stdout always carries
-only the CSV.
-
-## Status
-
-All five transaction types (deposit, withdrawal, dispute, resolve and
-chargeback) are implemented and tested, together with locked accounts,
-transaction ID checks and a validated configuration (flags, environment
-variables and an optional TOML file). Rows are processed by a sharded pipeline,
-one engine per shard, which is the default. A plain sequential loop is kept as
-the reference the sharded run is tested against. Benchmarks and the scaling
-items in the [Roadmap](#roadmap) are not built.
-
-Rows that cannot be applied are reported as warnings and skipped. They are
-never dropped silently.
+Warnings and the final summary go to **stderr**, so stdout always carries only
+the CSV.
 
 ## Input and output
 
@@ -43,21 +43,23 @@ client,available,held,total,locked
 2,2.0000,0.0000,2.0000,false
 ```
 
-## Design
+## Architecture
 
 ```
                               transactions.csv
                                      |
                                      v
         +---------------------------------------------------------+
-        | READER   (the main thread, inside block_on)             |
-        |   header check                                          |
-        |   parse one row at a time (csv)                         |
-        |   ID registry: one HashSet, in file order, with limit   |--> stderr
-        |   shard = hash(client) % shards                         |   (warnings,
-        +---------------------------------------------------------+    summary)
+        | THE MAIN THREAD                                         |
+        |  (1) reader       input/reader.rs                       |
+        |      header check, parse one row at a time              |
+        |  (2) ID registry  input/ids.rs                          |--> stderr
+        |      repeated IDs, limit, warnings                      |   (warnings,
+        |  (3) router       pipeline/route.rs                     |    summary)
+        |      shard = hash(client)                               |
+        +---------------------------------------------------------+
              |             |             |             |
-             | send(row).await, one bounded channel per shard
+             | (4) one bounded channel per shard       pipeline/mod.rs
              v             v             v             v
         +---------+   +---------+   +---------+   +---------+
         |channel 0|   |channel 1|   |channel 2|   |channel 3|   a full channel
@@ -67,98 +69,64 @@ client,available,held,total,locked
              | recv_many: up to batch_size waiting rows per wake-up
              v             v             v             v
         +---------+   +---------+   +---------+   +---------+
-        | SHARD 0 |   | SHARD 1 |   | SHARD 2 |   | SHARD 3 |   one task each,
-        | Engine  |   | Engine  |   | Engine  |   | Engine  |   on the worker
-        | accounts|   | accounts|   | accounts|   | accounts|   threads; rows are
-        | deposits|   | deposits|   | deposits|   | deposits|   applied one by one
-        +----+----+   +----+----+   +----+----+   +----+----+
+        | SHARD 0 |   | SHARD 1 |   | SHARD 2 |   | SHARD 3 |   (5) one task
+        | Engine  |   | Engine  |   | Engine  |   | Engine  |   each, on the
+        | accounts|   | accounts|   | accounts|   | accounts|   worker threads
+        | deposits|   | deposits|   | deposits|   | deposits|   pipeline/shard.rs
+        +----+----+   +----+----+   +----+----+   +----+----+   engine.rs
              |             |             |             |
              | the channels close when the input ends:
              | each shard returns its Engine and its counts
              v             v             v             v
         +---------------------------------------------------------+
-        | MERGE    join the tasks, collect every account,         |
-        |          add up the counts, sort by client              |
+        | (6) MERGE    pipeline/mod.rs  (process_stream)          |
+        |     join the tasks, collect every account,              |
+        |     add up the counts, sort by client                   |
         +---------------------------------------------------------+
                                      |
                                      v
         +---------------------------------------------------------+
-        | WRITER   one CSV writer, once, at the end               |--> stdout
+        | (7) WRITER   output.rs                                  |--> stdout
+        |     one CSV writer, once, at the end                    |
         +---------------------------------------------------------+
 ```
 
-A client always maps to the same shard, through a deterministic hash, so its
-rows reach that shard in file order and are applied in that order. The shards
-share nothing, so there are no locks. Nothing is written until every shard has
-finished, so a failure leaves no partial output.
+| # | Stage | What it does | Code | Settings |
+|---|---|---|---|---|
+| 1 | Reader | Checks the header, parses one row at a time, so memory does not depend on the input size | `input/reader.rs` | |
+| 2 | ID registry | Rejects a repeated transaction ID, in file order, so the check is exact for any shard count. Has a limit, warns as it fills, and stops the run when full | `input/ids.rs` | `max_tracked_transactions`, `capacity_warning_percent`, `preallocate_tracked_transactions` |
+| 3 | Router | Picks the shard that owns a row's client with a deterministic hash | `pipeline/route.rs`, `shard_of` in `pipeline/shard.rs` | `shards` |
+| 4 | Channels | One bounded queue per shard. A full one makes the reader wait, which is the backpressure | `pipeline/mod.rs` | `channel_capacity`, `batch_size` |
+| 5 | Shards | One task and one `Engine` each. Takes up to `batch_size` waiting rows and applies them one by one, counting each and logging a rejected one | `pipeline/shard.rs`, `pipeline/report.rs`, `engine.rs` | `worker_threads`, `preallocate_maps_size`, `preallocate_accounts` |
+| 6 | Merge | Joins the shards, collects their accounts, adds up the counts, sorts by client | `pipeline/mod.rs` | |
+| 7 | Writer | Writes the accounts as CSV, once | `output.rs` | |
 
-```
-src/
-  main.rs       the binary: hands the command line to app
-  cli.rs        arguments, and building the validated Config from them
-  telemetry.rs  logging setup
-  app.rs        build the runtime, run the pipeline, write the result
-  lib.rs        the library below
-  domain/       Amount, Account, Transaction: plain values, no dependencies
-  input/        reader (CSV to transactions) and the ID registry
-  engine.rs     the rules, one account per client
-  pipeline/     wires input, engine and output together
-    mod.rs      process_stream (sharded) and process_sequential (reference)
-    route.rs    the reader: sends each row to the shard that owns its client
-    shard.rs    shard_of and the shard task
-    report.rs   Report and apply (one row applied to one engine)
-  output.rs     accounts to CSV
-  config.rs     settings, their validation and their layers
-  error.rs      AppError
-```
+Around the pipeline:
+
+| Part | Code |
+|---|---|
+| Command line, and building the validated settings from flags, environment and file | `cli.rs`, `config.rs` |
+| Logging setup | `telemetry.rs` |
+| Building the runtime, running the pipeline, writing the result | `app.rs`, `main.rs` |
+| `Amount`, `Account`, `Transaction`: plain values with no dependency on the rest | `domain/` |
+| The plain one-engine loop, kept as the reference the sharded run is tested against | `process_sequential` in `pipeline/mod.rs` |
+| `AppError` | `error.rs` |
+
+A client always maps to the same shard, through a deterministic hash, so its rows
+reach that shard in file order and are applied in that order. The shards share
+nothing, so there are no locks. Nothing is written until every shard has
+finished, so a failure leaves no partial output.
 
 Dependencies point one way: `domain` depends on nothing in the crate, `input`,
 `engine` and `output` depend on `domain`, and `pipeline` ties them together.
 `main.rs`, `cli.rs`, `telemetry.rs` and `app.rs` form the binary on top of the
 library, so the library holds no command-line or logging-setup code.
 
-- **`Amount`** (`src/domain/amount.rs`): money is an integer count of 1/10,000 units
-  in an `i64`. No floating point is used anywhere. Parsing accepts up to four
-  decimals and rejects negatives, junk and overflow. Arithmetic is checked.
-- **`Account`** (`src/domain/account.rs`): holds `available`, `held` and `locked`.
-  `total` is derived, so it cannot drift from `available + held`. Operations
-  that fail leave the account unchanged.
-- **`Engine`** (`src/engine.rs`): one `Account` per client, created by the
-  first successful deposit. It also remembers every deposit (client, amount and
-  whether it is disputed) so later disputes can find it. `process` returns a
-  typed `EngineError` for every rejected transaction. There is one engine per
-  shard, and each owns its maps.
-- **ID registry** (`src/input/ids.rs`): remembers the ID of every deposit and
-  withdrawal and rejects a repeat. It sits next to the reader, which sees every
-  row once, in file order, so the check is exact whatever the shard count. It
-  has a limit, warns as it fills, and stops the run when it is full.
-- **Reader** (`src/input/reader.rs`): streams one CSV record at a time, so
-  memory does not depend on the input size.
-- **Pipeline** (`src/pipeline/`): `process_stream` runs the sharded pipeline. It
-  builds one engine and one bounded channel per shard, starts a task for each
-  shard, runs the reader, and when the input ends joins the shards and merges
-  their accounts. `route` is the reader: it parses each row, runs the ID check
-  and sends the row to the shard that owns its client (`shard_of`, a
-  deterministic hash), waiting when that shard's channel is full. `run_shard`
-  is the shard task: it takes up to `batch_size` waiting rows at a time and
-  applies them one by one with `apply`, which also counts the row and logs a
-  warning for a rejected one. `process_sequential` is the plain loop, with one
-  engine and no channels or tasks, kept as the reference the sharded run is
-  tested against.
-- **Output** (`src/output.rs`): writes the accounts as CSV to any `Write`.
-- **The binary** (`src/main.rs`, `cli.rs`, `telemetry.rs`, `app.rs`): parses the
-  command line (`clap`), starts logging (`tracing`), builds a multi-threaded
-  `tokio` runtime with `worker_threads` threads, runs the pipeline and writes
-  the result. `src/error.rs` holds `AppError`.
-
 Types carry the invariants. `Amount` is a fixed-point number whose parser
 rejects negative input (a balance can still go negative after a dispute, see
-[Behaviour](#behaviour)), `ClientId` and `TxId` are `u16` and `u32`, and the engine and the
-account only change state through methods that check for overflow and
-insufficient funds and leave everything unchanged when they fail.
-
-Dependencies are common crates: `csv` and `serde` for input, `thiserror` and
-`anyhow` for errors, `clap` for arguments and `tracing` for logging.
+[Behaviour](#behaviour)), `ClientId` and `TxId` are `u16` and `u32`, and the
+engine and the account only change state through methods that check for overflow
+and insufficient funds and leave everything unchanged when they fail.
 
 ### Errors and logging
 
@@ -333,56 +301,6 @@ reservations off, and even a run of five rows holds about 105 MB. The defaults
 are chosen for a deployment that would grow to that size anyway. For small runs,
 set the three reservations to `0`.
 
-## Testing
-
-```sh
-cargo test
-cargo clippy --all-targets
-cargo fmt --check
-```
-
-- Unit tests cover amounts, accounts, the engine, the CSV reader, the ID
-  registry, the configuration and its layers, the output writer and the
-  pipeline, including that warnings are emitted.
-- The pipeline tests run the same mixed input through the sequential loop and the
-  sharded pipeline, for 1, 2, 3, 4 and 8 shards and batch sizes of 1, 2 and 100,
-  and require the same accounts and the same counts, also on a multi-threaded
-  runtime. Shard and reader tests check that every row reaches the shard that
-  owns its client, in file order, and that a full channel loses no rows.
-- Integration tests in `tests/cli.rs` run the real binary against the sample
-  files in `tests/data/`, each with its expected output where there is one:
-  `basic` (the example from the specification), `dispute`, `resolve`,
-  `chargeback`, `locked`, `duplicates`, `zero`, `amount_on_dispute`,
-  `overflow`, `bad_rows` and `no_header`. They also cover a missing argument,
-  an extra argument, an unreadable file, `--help`, and the configuration layers
-  (environment, flags and a TOML file).
-
-## Limits
-
-- **Memory.** Streaming keeps the input out of memory. What grows with the input
-  is the ID registry and the deposit records, both bounded by
-  `max_tracked_transactions` (see [Configuration](#configuration)), at about 40
-  bytes per deposit and 7 per withdrawal when the tables are full (computed from
-  the table layout and checked on a smaller run). Accounts are at most 65,536,
-  about 4 MB. Measured with the reservations off: a million rows hold about 80
-  MB, five million rows on one account about 216 MB, and ten million rows about
-  430 MB with one shard and 590 MB with four.
-- **Speed.** Sharding does not make an in-memory run faster. Parsing dominates,
-  at about two million rows a second on the machine used, and handing rows to
-  the shards costs more than applying them. The shards pay off only if applying
-  a row becomes slow. See [Measured results](#measured-results).
-- **Rejected rows are logged one by one.** An input where most rows are rejected
-  is slow, and writes a line for each. See the measurement and the remedy under
-  [Beyond a toy](#beyond-a-toy-what-real-services-change).
-- **One client is one shard.** Its rows are applied one after another, in order.
-  Five million rows for a single account ran in the same time with 1 and with 4
-  shards, so the idle shards cost nothing, and the reader was the limit.
-- **Ordering.** Only within one input. Rows for the same client from different
-  inputs have no defined order.
-- **Output size.** At most 65,536 rows (about 5 MB in the worst case), written
-  once at the end.
-- **No persistence.** State lives in memory for the length of one run.
-
 ## Measured results
 
 There is no benchmark harness. These are one-off runs of the release build on
@@ -427,11 +345,61 @@ What they show:
 A generator for repeatable inputs and a Criterion harness were left out by
 choice, and are described there as well.
 
+## Limits
+
+- **Memory.** Streaming keeps the input out of memory. What grows with the input
+  is the ID registry and the deposit records, both bounded by
+  `max_tracked_transactions` (see [Configuration](#configuration)), at about 40
+  bytes per deposit and 7 per withdrawal when the tables are full (computed from
+  the table layout and checked on a smaller run). Accounts are at most 65,536,
+  about 4 MB. Measured with the reservations off: a million rows hold about 80
+  MB, five million rows on one account about 216 MB, and ten million rows about
+  430 MB with one shard and 590 MB with four.
+- **Speed.** Sharding does not make an in-memory run faster. Parsing dominates,
+  at about two million rows a second on the machine used, and handing rows to
+  the shards costs more than applying them. The shards pay off only if applying
+  a row becomes slow. See [Measured results](#measured-results).
+- **Rejected rows are logged one by one.** An input where most rows are rejected
+  is slow, and writes a line for each. See the measurement and the remedy under
+  [Beyond a toy](#beyond-a-toy-what-real-services-change).
+- **One client is one shard.** Its rows are applied one after another, in order.
+  Five million rows for a single account ran in the same time with 1 and with 4
+  shards, so the idle shards cost nothing, and the reader was the limit.
+- **Ordering.** Only within one input. Rows for the same client from different
+  inputs have no defined order.
+- **Output size.** At most 65,536 rows (about 5 MB in the worst case), written
+  once at the end.
+- **No persistence.** State lives in memory for the length of one run.
+
+## Testing
+
+```sh
+cargo test
+cargo clippy --all-targets
+cargo fmt --check
+```
+
+- Unit tests cover amounts, accounts, the engine, the CSV reader, the ID
+  registry, the configuration and its layers, the output writer and the
+  pipeline, including that warnings are emitted.
+- The pipeline tests run the same mixed input through the sequential loop and the
+  sharded pipeline, for 1, 2, 3, 4 and 8 shards and batch sizes of 1, 2 and 100,
+  and require the same accounts and the same counts, also on a multi-threaded
+  runtime. Shard and reader tests check that every row reaches the shard that
+  owns its client, in file order, and that a full channel loses no rows.
+- Integration tests in `tests/cli.rs` run the real binary against the sample
+  files in `tests/data/`, each with its expected output where there is one:
+  `basic` (the example from the specification), `dispute`, `resolve`,
+  `chargeback`, `locked`, `duplicates`, `zero`, `amount_on_dispute`,
+  `overflow`, `bad_rows` and `no_header`. They also cover a missing argument,
+  an extra argument, an unreadable file, `--help`, and the configuration layers
+  (environment, flags and a TOML file).
+
 ## Roadmap
 
 Built: the sequential reference loop and the sharded pipeline described under
-[Design](#design). Everything below is not built, either by choice or because it
-depends on knowing the real services around the engine.
+[Architecture](#architecture). Everything below is not built, either by choice
+or because it depends on knowing the real services around the engine.
 
 ### Left out on purpose
 
