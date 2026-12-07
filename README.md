@@ -190,6 +190,11 @@ most likely to matter are listed again in
   written to the output.
 - Type names are lowercase, as in the specification. Rows are assumed to be in
   chronological order.
+- A row with more than four fields is read with the extra fields ignored, so a
+  decimal comma, as in `1,5`, is read as an extra column and the amount is `1`.
+  A row with fewer fields is accepted only where the missing ones are not
+  needed: a dispute, resolve or chargeback may omit the amount, a deposit or
+  withdrawal may not.
 - Transaction IDs are unique across deposits and withdrawals. A repeated ID is
   rejected, which protects against a partner resending a row. The first
   appearance of an ID consumes it, even if that row is itself rejected, because
@@ -208,7 +213,10 @@ most likely to matter are listed again in
   used.
 - Only deposits can be disputed, and only by the client that owns them. An
   unknown transaction or another client's transaction is rejected, and no
-  account is created.
+  account is created. With several shards, a dispute that names another
+  client's transaction goes to its own client's shard and is reported as an
+  unknown transaction, not as belonging to another client. The accounts are the
+  same either way, and with one shard the exact message appears.
 - A dispute holds the full deposit: `available` falls and `held` rises, and
   `total` is unchanged. If part of the deposit was already withdrawn,
   `available` becomes negative: the client owes the money if the dispute is
@@ -244,6 +252,7 @@ partner who sends us the CSV; **Consumer** is whoever reads our output
 | D9 | More than four decimals: rejected, not rounded | A row the provider considers valid is skipped | Provider | open |
 | D10 | Balance beyond about 922 trillion: the deposit is rejected | A very large deposit is refused | Consumer | open |
 | D11 | Row that cannot be parsed: warned and skipped, the run exits 0 | Operators miss a failing run | Consumer (operations) | open |
+| D12 | Row with more than four fields: the extra fields are ignored, so a decimal comma is read as an extra column | An amount is read smaller than meant | Provider | open |
 
 On D5: a withdrawal from an account that does not exist usually means the feed
 is incomplete or out of order, so we reject it and warn instead of creating an
@@ -332,25 +341,44 @@ cargo clippy --all-targets
 cargo fmt --check
 ```
 
-- Unit tests cover amounts, accounts, the engine, the CSV reader, the output
-  writer and the pipeline, including that warnings are emitted.
+- Unit tests cover amounts, accounts, the engine, the CSV reader, the ID
+  registry, the configuration and its layers, the output writer and the
+  pipeline, including that warnings are emitted.
+- The pipeline tests run the same mixed input through the sequential loop and the
+  sharded pipeline, for 1, 2, 3, 4 and 8 shards and batch sizes of 1, 2 and 100,
+  and require the same accounts and the same counts, also on a multi-threaded
+  runtime. Shard and reader tests check that every row reaches the shard that
+  owns its client, in file order, and that a full channel loses no rows.
 - Integration tests in `tests/cli.rs` run the real binary against the sample
   files in `tests/data/`, each with its expected output where there is one:
   `basic` (the example from the specification), `dispute`, `resolve`,
   `chargeback`, `locked`, `duplicates`, `zero`, `amount_on_dispute`,
   `overflow`, `bad_rows` and `no_header`. They also cover a missing argument,
-  an extra argument, an unreadable file and `--help`.
+  an extra argument, an unreadable file, `--help`, and the configuration layers
+  (environment, flags and a TOML file).
 
 ## Limits
 
-- **Memory.** Streaming keeps the input out of memory, and only the accounts
-  are held. The account map is bounded by the number of clients, at most
-  65,536. The engine also stores every deposit so a dispute can find it by
-  transaction ID, and a set of every transaction ID seen to detect repeats. Both grow with the number of transactions, up to the `u32` ID space
-  (a few bytes per ID plus hash-table overhead), and cannot be capped without
-  breaking disputes or duplicate detection.
-- **Single-threaded.** Rows are processed one at a time, in file order. This is
-  the baseline, and it is deliberately the simplest correct version.
+- **Memory.** Streaming keeps the input out of memory. What grows with the input
+  is the ID registry and the deposit records, both bounded by
+  `max_tracked_transactions` (see [Configuration](#configuration)), at about 40
+  bytes per deposit and 7 per withdrawal when the tables are full (computed from
+  the table layout and checked on a smaller run). Accounts are at most 65,536,
+  about 4 MB. Measured with the reservations off: a million rows hold about 80
+  MB, five million rows on one account about 216 MB, and ten million rows about
+  430 MB with one shard and 590 MB with four.
+- **Speed.** Sharding does not make an in-memory run faster. Parsing dominates,
+  at about two million rows a second on the machine used, and handing rows to
+  the shards costs more than applying them. The shards pay off only if applying
+  a row becomes slow. See [Measured results](#measured-results).
+- **Rejected rows are logged one by one.** An input where most rows are rejected
+  is slow, and writes a line for each. See the measurement and the remedy under
+  [Beyond a toy](#beyond-a-toy-what-real-services-change).
+- **One client is one shard.** Its rows are applied one after another, in order.
+  Five million rows for a single account ran in the same time with 1 and with 4
+  shards, so the idle shards cost nothing, and the reader was the limit.
+- **Ordering.** Only within one input. Rows for the same client from different
+  inputs have no defined order.
 - **Output size.** At most 65,536 rows (about 5 MB in the worst case), written
   once at the end.
 - **No persistence.** State lives in memory for the length of one run.
