@@ -433,6 +433,28 @@ mod tests {
     }
 
     #[test]
+    fn the_example_file_sets_every_setting_to_its_default() {
+        let defaults = Config::default();
+        let overrides = ConfigOverrides::from_file(Path::new("payments.example.toml")).unwrap();
+
+        assert_eq!(
+            overrides,
+            ConfigOverrides {
+                shards: Some(defaults.shards),
+                worker_threads: Some(defaults.worker_threads),
+                batch_size: Some(defaults.batch_size),
+                channel_capacity: Some(defaults.channel_capacity),
+                max_tracked_transactions: Some(defaults.max_tracked_transactions),
+                preallocate_tracked_transactions: Some(defaults.preallocate_tracked_transactions),
+                preallocate_maps_size: Some(defaults.preallocate_maps_size),
+                capacity_warning_percent: Some(defaults.capacity_warning_percent),
+                preallocate_accounts: Some(defaults.preallocate_accounts),
+            }
+        );
+        assert_eq!(Config::from_overrides(&overrides), Ok(defaults));
+    }
+
+    #[test]
     fn a_value_that_is_not_a_number_is_a_usage_error() {
         let result = TestCli::try_parse_from(["test", "--shards", "many"]);
 

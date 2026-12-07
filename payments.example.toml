@@ -1,0 +1,28 @@
+# Every setting, at its default. Copy this file, edit it, and pass it with
+# --config. Environment variables (PAYMENTS_SHARDS and so on) and flags win
+# over it. Without --config no file is read.
+
+# Partitions of clients. Each shard owns an engine and a bounded channel.
+shards = 4
+
+# Threads that run the shard tasks.
+worker_threads = 4
+
+# Most rows a shard takes from its channel and applies per wake-up.
+batch_size = 4096
+
+# Batches' worth of rows queued per shard (channel_capacity x batch_size rows).
+channel_capacity = 64
+
+# Most transaction IDs the engines may remember in total. The run stops when
+# a new one would exceed it.
+max_tracked_transactions = 50_000_000
+
+# Share of that limit, in percent, at which a warning is logged (1 to 94).
+capacity_warning_percent = 80
+
+# Memory reserved at startup, so a machine without it fails early. 0 turns a
+# reservation off.
+preallocate_tracked_transactions = 50_000_000
+preallocate_maps_size = 29_360_128
+preallocate_accounts = 65_536

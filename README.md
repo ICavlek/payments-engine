@@ -224,6 +224,10 @@ max_tracked_transactions = 20000000
 preallocate_maps_size = 0
 ```
 
+A complete file with every setting at its default is in
+[`payments.example.toml`](payments.example.toml). A test checks that it parses and
+matches the defaults, so it cannot drift from the code.
+
 A missing file, invalid TOML, an unknown key, or a value outside its range stops
 the run before any row is read, with exit code 2 and a message naming the
 problem, for example `shards must be between 1 and 1024, got 0`. Nothing falls
