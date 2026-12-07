@@ -14,9 +14,12 @@ only the CSV.
 ## Status
 
 All five transaction types (deposit, withdrawal, dispute, resolve and
-chargeback) are implemented and tested, together with locked accounts and
-transaction ID checks. Configuration flags, benchmarks and a sharded engine are
-planned; see the [Roadmap](#roadmap).
+chargeback) are implemented and tested, together with locked accounts,
+transaction ID checks and a validated configuration (flags, environment
+variables and an optional TOML file). Rows are processed by a sharded pipeline,
+one engine per shard, which is the default. A plain sequential loop is kept as
+the reference the sharded run is tested against. Benchmarks and the scaling
+items in the [Roadmap](#roadmap) are not built.
 
 Rows that cannot be applied are reported as warnings and skipped. They are
 never dropped silently.
@@ -43,22 +46,67 @@ client,available,held,total,locked
 ## Design
 
 ```
-transactions.csv --> reader --> engine --> writer --> stdout (accounts CSV)
-                        |          |
-                        +----------+--> stderr (warnings and summary)
+                              transactions.csv
+                                     |
+                                     v
+        +---------------------------------------------------------+
+        | READER   (the main thread, inside block_on)             |
+        |   header check                                          |
+        |   parse one row at a time (csv)                         |
+        |   ID registry: one HashSet, in file order, with limit   |--> stderr
+        |   shard = hash(client) % shards                         |   (warnings,
+        +---------------------------------------------------------+    summary)
+             |             |             |             |
+             | send(row).await, one bounded channel per shard
+             v             v             v             v
+        +---------+   +---------+   +---------+   +---------+
+        |channel 0|   |channel 1|   |channel 2|   |channel 3|   a full channel
+        |  rows   |   |  rows   |   |  rows   |   |  rows   |   makes the reader
+        +----+----+   +----+----+   +----+----+   +----+----+   wait
+             |             |             |             |
+             | recv_many: up to batch_size waiting rows per wake-up
+             v             v             v             v
+        +---------+   +---------+   +---------+   +---------+
+        | SHARD 0 |   | SHARD 1 |   | SHARD 2 |   | SHARD 3 |   one task each,
+        | Engine  |   | Engine  |   | Engine  |   | Engine  |   on the worker
+        | accounts|   | accounts|   | accounts|   | accounts|   threads; rows are
+        | deposits|   | deposits|   | deposits|   | deposits|   applied one by one
+        +----+----+   +----+----+   +----+----+   +----+----+
+             |             |             |             |
+             | the channels close when the input ends:
+             | each shard returns its Engine and its counts
+             v             v             v             v
+        +---------------------------------------------------------+
+        | MERGE    join the tasks, collect every account,         |
+        |          add up the counts, sort by client              |
+        +---------------------------------------------------------+
+                                     |
+                                     v
+        +---------------------------------------------------------+
+        | WRITER   one CSV writer, once, at the end               |--> stdout
+        +---------------------------------------------------------+
 ```
+
+A client always maps to the same shard, through a deterministic hash, so its
+rows reach that shard in file order and are applied in that order. The shards
+share nothing, so there are no locks. Nothing is written until every shard has
+finished, so a failure leaves no partial output.
 
 ```
 src/
   main.rs       the binary: hands the command line to app
   cli.rs        arguments, and building the validated Config from them
   telemetry.rs  logging setup
-  app.rs        open the file, process it, write the result
+  app.rs        build the runtime, run the pipeline, write the result
   lib.rs        the library below
   domain/       Amount, Account, Transaction: plain values, no dependencies
   input/        reader (CSV to transactions) and the ID registry
   engine.rs     the rules, one account per client
-  pipeline/     wires input, engine and output together; Report and apply
+  pipeline/     wires input, engine and output together
+    mod.rs      process_stream (sharded) and process_sequential (reference)
+    route.rs    the reader: sends each row to the shard that owns its client
+    shard.rs    shard_of and the shard task
+    report.rs   Report and apply (one row applied to one engine)
   output.rs     accounts to CSV
   config.rs     settings, their validation and their layers
   error.rs      AppError
@@ -78,20 +126,30 @@ library, so the library holds no command-line or logging-setup code.
 - **`Engine`** (`src/engine.rs`): one `Account` per client, created by the
   first successful deposit. It also remembers every deposit (client, amount and
   whether it is disputed) so later disputes can find it. `process` returns a
-  typed `EngineError` for every rejected transaction.
+  typed `EngineError` for every rejected transaction. There is one engine per
+  shard, and each owns its maps.
 - **ID registry** (`src/input/ids.rs`): remembers the ID of every deposit and
   withdrawal and rejects a repeat. It sits next to the reader, which sees every
-  row once, in file order, so the check is exact.
+  row once, in file order, so the check is exact whatever the shard count. It
+  has a limit, warns as it fills, and stops the run when it is full.
 - **Reader** (`src/input/reader.rs`): streams one CSV record at a time, so
   memory does not depend on the input size.
-- **Pipeline** (`src/pipeline/`): connects the reader to the engine, logs a
-  warning for every skipped row and returns processed and skipped counts.
-  `apply` applies one row to an engine and counts it, and is what the shard
-  workers will reuse.
+- **Pipeline** (`src/pipeline/`): `process_stream` runs the sharded pipeline. It
+  builds one engine and one bounded channel per shard, starts a task for each
+  shard, runs the reader, and when the input ends joins the shards and merges
+  their accounts. `route` is the reader: it parses each row, runs the ID check
+  and sends the row to the shard that owns its client (`shard_of`, a
+  deterministic hash), waiting when that shard's channel is full. `run_shard`
+  is the shard task: it takes up to `batch_size` waiting rows at a time and
+  applies them one by one with `apply`, which also counts the row and logs a
+  warning for a rejected one. `process_sequential` is the plain loop, with one
+  engine and no channels or tasks, kept as the reference the sharded run is
+  tested against.
 - **Output** (`src/output.rs`): writes the accounts as CSV to any `Write`.
 - **The binary** (`src/main.rs`, `cli.rs`, `telemetry.rs`, `app.rs`): parses the
-  command line (`clap`), starts logging (`tracing`) and wires the pieces
-  together. `src/error.rs` holds `AppError`.
+  command line (`clap`), starts logging (`tracing`), builds a multi-threaded
+  `tokio` runtime with `worker_threads` threads, runs the pipeline and writes
+  the result. `src/error.rs` holds `AppError`.
 
 Types carry the invariants. `Amount` is a fixed-point number whose parser
 rejects negative input (a balance can still go negative after a dispute, see
